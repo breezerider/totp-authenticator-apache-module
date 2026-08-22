@@ -1,7 +1,8 @@
 Listen 18080
 
-# TOTP authentication module (CMake-built DSO).
-LoadModule authn_totp_module modules/mod_authn_totp.so
+# TOTP authentication module (CMake-built DSO). PREFIX "" gives the unversioned
+# .so; LoadModule resolves relative to ServerRoot, so use the absolute path.
+LoadModule authn_totp_module @serverroot@/../build/mod_authn_totp.so
 
 # Session-cookie support modules (for T05/T06 cookie tests).
 LoadModule session_module modules/mod_session.so
