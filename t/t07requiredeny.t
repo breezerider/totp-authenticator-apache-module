@@ -16,6 +16,6 @@ plan tests => 1;
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
 my $response = GET '/protected/deny/',
-    username => 'user_noreuse',
+    username => 'usernoreuse',
     password => $code;
 ok $response->code == 403, "authenticated but Require denies GET /protected/deny/ -> 403";
