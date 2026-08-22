@@ -1,0 +1,12 @@
+CompileFlags:
+  CompilationDatabase: ""
+  Add:
+    - "-I/usr/include/apache2"
+    - "-I/usr/include/apr-1"
+    - "-I/usr/include"
+    - "-DLINUX"
+    - "-D_REENTRANT"
+    - "-D_GNU_SOURCE"
+  Remove:
+    - "-march=*"
+    - "-mtune=*"
