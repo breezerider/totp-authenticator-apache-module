@@ -4,6 +4,7 @@
 *.la
 *.slo
 build/
+Testing/
 test/state/
 test/units
 test/run_units
