@@ -12,5 +12,6 @@ test/run_units
 # Apache::Test generated runtime artifacts
 t/conf/httpd.conf
 t/conf/apache_test_config.pm
+t/conf/extra.conf
 t/htdocs/index.html
 t/logs/
