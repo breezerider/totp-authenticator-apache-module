@@ -1,29 +1,24 @@
-# Builds the mod_authn_totp Apache module during the image build, installs it
-# (apxs -i) in the build stage, then copies the installed DSO into the final
-# httpd image with a sample user config and a protected test site. The user
-# secret below MUST match generate_totp.pl.
+# Builds mod_authn_totp with the project's CMake build in a build stage, then
+# copies the produced DSO into the final httpd runtime image with a sample user
+# config and a protected test site. The user secret below MUST match
+# generate_totp.pl.
 FROM httpd:2.4.67 AS build
 
-# build-time dependencies for apxs / APR compilation
+# build deps for the CMake build: cmake + apache2-dev (apxs, APR/APR-util dev,
+# httpd headers; empties the apt lists to keep the stage lean).
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake \
         apache2-dev \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /usr/src/totp
+WORKDIR /src
 
-# module source (module + extracted pure core)
-COPY mod_authn_totp.c totp_core.c totp_core.h ./
+# full project tree (module + core + test harness); CMake builds from source
+COPY . .
 
-# build the module DSO (links core + module; APR is pulled in by apxs) ...
-RUN apxs -c mod_authn_totp.c totp_core.c
-
-# ... and install it into the build stage's modules dir (apxs -i resolves the
-# correct LIBEXECDIR for this apxs; -a registers authn_totp in httpd.conf).
-RUN apxs -i -a -n authn_totp mod_authn_totp.la
-
-# stage the installed DSO to a well-known path so the final image can copy it
-# without assuming the build stage's module dir layout
-RUN cp "$(apxs -q LIBEXECDIR)/mod_authn_totp.so" /usr/src/totp/mod_authn_totp.so
+# configure + build the module DSO only (no testsuite needed at runtime)
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --target mod_authn_totp
 
 # runtime image
 FROM httpd:2.4.67
@@ -33,8 +28,9 @@ RUN mkdir -p /etc/totp-auth-tokens /etc/totp-auth-state && \
     chown -R www-data:www-data /etc/totp-auth-tokens /etc/totp-auth-state && \
     chmod 755 /etc/totp-auth-tokens
 
-# copy the module built and installed by the build stage
-COPY --from=build /usr/src/totp/mod_authn_totp.so \
+# copy the module DSO built by CMake in the build stage (PREFIX "" -> the
+# artifact is build/mod_authn_totp.so, not libmod_authn_totp.so)
+COPY --from=build /src/build/mod_authn_totp.so \
      /usr/local/apache2/modules/mod_authn_totp.so
 
 # sample Google-Authenticator-style user config ("ali") bound to the secret
