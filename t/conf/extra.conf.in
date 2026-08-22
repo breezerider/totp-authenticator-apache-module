@@ -8,14 +8,14 @@ LoadModule authn_totp_module @serverroot@/../build/mod_authn_totp.so
 LoadModule session_module /usr/lib64/apache2-prefork/mod_session.so
 LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.so
 
-<Directory "t/htdocs/protected">
+<Directory "@serverroot@/htdocs/protected">
     AuthType Basic
     AuthName "TOTP test-protected area"
     AuthBasicProvider totp
 
     # Test-only config; the module may be compiled from source in-tree.
-    TOTPAuthTokenDir t/conf
-    TOTPAuthStateDir t/state
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
     TOTPExpires 360
 
     Require valid-user
@@ -27,13 +27,13 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
 
 # Require-deny proof (contract crit 14): authenticates with valid TOTP but the
 # Directory's Require denies all authenticated users -> 403.
-<Directory "t/htdocs/protected/deny">
+<Directory "@serverroot@/htdocs/protected/deny">
     AuthType Basic
     AuthName "TOTP test-denied area"
     AuthBasicProvider totp
 
-    TOTPAuthTokenDir t/conf
-    TOTPAuthStateDir t/state
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
     TOTPExpires 360
 
     Require user someoneelse
