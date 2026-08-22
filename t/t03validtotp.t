@@ -10,6 +10,7 @@ use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
+plan tests => 1;
 
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 

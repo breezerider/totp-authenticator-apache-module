@@ -6,6 +6,7 @@ use warnings FATAL => 'all';
 
 use Apache::Test;
 use Apache::TestRequest;
+plan tests => 1;
 
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua = Apache::TestRequest::user_agent();

@@ -11,6 +11,7 @@ use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 use Test::More ();
+plan tests => 2;
 
 local $Test::More::TODO = 'F7: DISALLOW_REUSE must reject same-code replay within window';
 

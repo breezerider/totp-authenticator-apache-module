@@ -13,6 +13,7 @@ use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 use Test::More ();
+plan tests => 2;
 
 local $Test::More::TODO = 'F5: debug log must not leak the shared secret';
 

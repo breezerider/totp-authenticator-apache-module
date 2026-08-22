@@ -12,6 +12,7 @@ use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 use Test::More ();
+plan tests => 2;
 
 local $Test::More::TODO = 'F2: session token must carry server-side expiry (replay denied)';
 

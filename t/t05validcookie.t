@@ -11,6 +11,7 @@ use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
+plan tests => 2;
 
 my $code = TOTP::code(undef, int(time() / 30));
 

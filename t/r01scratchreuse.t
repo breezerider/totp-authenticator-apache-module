@@ -8,6 +8,7 @@ use warnings FATAL => 'all';
 use Apache::Test;
 use Apache::TestRequest;
 use Test::More ();
+plan tests => 2;
 
 local $Test::More::TODO = 'F4: scratch code must be permanently consumed (reuse denied)';
 
