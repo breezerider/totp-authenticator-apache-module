@@ -26,10 +26,9 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
 </Directory>
 
 # Require-deny proof (contract crit 14): an authenticated user is blocked by a
-# Require that excludes their username -> 403. `Require expr` comes from
-# mod_authz_core and returns HTTP_FORBIDDEN on a false match; a bare
-# `Require user`/`Require not user` from mod_authz_user fails with 401
-# (auth re-prompt), which is not the 403 this criterion wants.
+# Require that excludes their username -> 403. `AuthzSendForbidden On` makes
+# Apache return a genuine 403 (not a re-prompt 401) when a *successfully
+# authenticated* user fails authorization.
 <Directory "@serverroot@/htdocs/protected/deny">
     AuthType Basic
     AuthName "TOTP test-denied area"
@@ -39,8 +38,10 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
     TOTPAuthStateDir @serverroot@/state
     TOTPExpires 360
 
+    AuthzSendForbidden On
+
     <RequireAll>
         Require valid-user
-        Require expr "%{REMOTE_USER} != 'denyuser'"
+        Require not user denyuser
     </RequireAll>
 </Directory>
