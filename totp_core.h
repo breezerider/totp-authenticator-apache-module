@@ -42,6 +42,20 @@ typedef void (*totp_log_fn)(void *log_ctx, int level, apr_status_t status,
 #define TOTP_LOG_ERR    3
 #define TOTP_LOG_DEBUG  7
 
+/* Optional lock hook seam (additive, NULL-safe). When set, its acquire is
+ * called once before the first target read in check_n_update_file_helper_pure,
+ * the lock is held across the temporary-file rename, and release is called
+ * exactly once on every path that frees the temp file. Default (no hook)
+ * preserves the historical no-lock behavior. */
+typedef void *(*totp_lock_acquire_fn)(const char *filepath, void *ctx);
+typedef void  (*totp_lock_release_fn)(void *lock, void *ctx);
+typedef struct {
+    totp_lock_acquire_fn acquire;
+    totp_lock_release_fn release;
+    void                *ctx;
+} totp_lock_hooks;
+totp_lock_hooks totp_core_set_lock_hooks(totp_lock_hooks h);  /* returns old */
+
 /* 9 pure statics, promoted */
 bool            is_digit_str(const char *val);
 bool            is_alnum_str(const char *val);

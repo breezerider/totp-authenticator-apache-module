@@ -1,0 +1,530 @@
+/* ABTS unit suite for feature B: green G1..G9 (current correct behavior) and
+ * red F1..F8 (desired behavior against stubs). The vendored ABTS driver
+ * (test/abts/abts.c, APR 1.7.5) declares `initialize()` (from APR's
+ * testutil.h) and drives the suite registry in test/abts/abts_tests.h. */
+#include "abts.h"
+#include "totp_core.h"
+#include "test_fix.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <stdbool.h>
+
+#include "apr_general.h"
+#include "apr_file_io.h"
+#include "apr_sha1.h"
+#include "apr_strings.h"
+#include "apr_time.h"
+
+static apr_pool_t *p;
+static const char *temp_dir = "/tmp/totp_b_units";
+
+static void
+log_dummy(void *ctx, int level, apr_status_t status, const char *fmt, ...)
+{
+    (void) ctx; (void) level; (void) status; (void) fmt;
+}
+
+/* APR testutil.h prototype: the vendored abts.c main() calls this. */
+void
+initialize(void)
+{
+    int         argc = 1;
+    const char *argv[] = { "test_units" };
+    apr_app_initialize(&argc, (const char *const **) &argv, NULL);
+    apr_pool_create(&p, NULL);
+    apr_dir_make(temp_dir, APR_OS_DEFAULT, p);
+}
+
+#define ASSERT_BYTES_EQ(tc, a, b, n) \
+    do { if (memcmp((a), (b), (n)) != 0) { tc->failed = TRUE; } } while (0)
+
+/* ---- Green suites -------------------------------------------------------- */
+
+static void
+G1_is_digit_str_case(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_TRUE(tc, is_digit_str("123456"));
+    ABTS_TRUE(tc, !is_digit_str("123a"));
+    ABTS_TRUE(tc, is_digit_str(""));
+}
+abts_suite *
+G1_is_digit_str(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G1_is_digit_str");
+    abts_run_test(suite, G1_is_digit_str_case, NULL);
+    return suite;
+}
+
+static void
+G2_is_alnum_str_case(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_TRUE(tc, is_alnum_str("aZ19"));
+    ABTS_TRUE(tc, !is_alnum_str("../"));
+    ABTS_TRUE(tc, is_alnum_str(""));
+}
+abts_suite *
+G2_is_alnum_str(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G2_is_alnum_str");
+    abts_run_test(suite, G2_is_alnum_str_case, NULL);
+    return suite;
+}
+
+static void
+G3_to_totp_timestamp_case(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_INT_EQUAL(tc, 0, to_totp_timestamp(apr_time_from_sec(0)));
+    ABTS_INT_EQUAL(tc, 0, to_totp_timestamp(apr_time_from_sec(29)));
+    ABTS_INT_EQUAL(tc, 1, to_totp_timestamp(apr_time_from_sec(30)));
+    ABTS_INT_EQUAL(tc, 2, to_totp_timestamp(apr_time_from_sec(60)));
+}
+abts_suite *
+G3_to_totp_timestamp(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G3_to_totp_timestamp");
+    abts_run_test(suite, G3_to_totp_timestamp_case, NULL);
+    return suite;
+}
+
+static void
+G4_hmac_sha1_case(abts_case *tc, void *data)
+{
+    unsigned char key[20], out[APR_SHA1_DIGESTSIZE];
+    unsigned char want[APR_SHA1_DIGESTSIZE] =
+        { 0xb6, 0x17, 0x31, 0x86, 0x55, 0x05, 0x72, 0x64, 0xe2, 0x8b,
+          0xc0, 0xb6, 0xfb, 0x37, 0x8c, 0x8e, 0xf1, 0x46, 0xbe, 0x00 };
+    unsigned char data_in[] = "Hi There";
+    (void) data;
+    memset(key, 0x0b, sizeof(key));
+    hmac_sha1(key, sizeof(key), data_in, sizeof(data_in) - 1, out, sizeof(out));
+    ASSERT_BYTES_EQ(tc, out, want, sizeof(want));
+}
+abts_suite *
+G4_hmac_sha1(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G4_hmac_sha1");
+    abts_run_test(suite, G4_hmac_sha1_case, NULL);
+    return suite;
+}
+
+static void
+G5_generate_totp_code_case(abts_case *tc, void *data)
+{
+    static const char *key = "12345678901234567890";
+    totp_user_config cfg;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.shared_key = key;
+    cfg.shared_key_len = (apr_size_t) strlen(key);
+
+    /* RFC 6238 SHA1 test vectors. generate_totp_code/parse take the step
+     * counter T = (time - T0) / X, not a raw clock timestamp, and return the
+     * code mod 1000000 (6 digits). T values below are the RFC's testTime/30. */
+    ABTS_INT_EQUAL(tc, 287082, generate_totp_code(1, &cfg));
+    ABTS_INT_EQUAL(tc, 81804, generate_totp_code(37037036, &cfg));
+    ABTS_INT_EQUAL(tc, 50471, generate_totp_code(37037037, &cfg));
+    ABTS_INT_EQUAL(tc, 5924, generate_totp_code(41152263, &cfg));
+    ABTS_INT_EQUAL(tc, 279037, generate_totp_code(66666666, &cfg));
+    ABTS_INT_EQUAL(tc, 353130, generate_totp_code(666666666, &cfg));
+}
+abts_suite *
+G5_generate_totp_code(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G5_generate_totp_code");
+    abts_run_test(suite, G5_generate_totp_code_case, NULL);
+    return suite;
+}
+
+static void
+G6_generate_token_hash_case(abts_case *tc, void *data)
+{
+    static const char *key = "12345678901234567890";
+    totp_user_config cfg;
+    unsigned char    *h1, *h2, *parsed_hash;
+    const char       *token;
+    apr_time_t        parsed_ts = 0;
+    int               rt;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.shared_key = key;
+    cfg.shared_key_len = (apr_size_t) strlen(key);
+
+    h1 = generate_token_hash(p, 1, 287082, &cfg);
+    h2 = generate_token_hash(p, 1, 287082, &cfg);
+    ABTS_PTR_NOTNULL(tc, h1);
+    ABTS_PTR_NOTNULL(tc, h2);
+    ASSERT_BYTES_EQ(tc, h1, h2, APR_SHA1_DIGESTSIZE);
+
+    /* generated token round-trips back through the parser to the same ts+hash */
+    token = generate_authn_token_pure(p, log_dummy, 0, 1, 287082, &cfg);
+    ABTS_PTR_NOTNULL(tc, token);
+    parsed_hash = apr_palloc(p, APR_SHA1_DIGESTSIZE);
+    rt = parse_authn_token_pure(p, log_dummy, 0, token, &parsed_ts,
+                                &parsed_hash);
+    ABTS_TRUE(tc, rt);
+    if (rt) {
+        ABTS_INT_EQUAL(tc, 1, (int) parsed_ts);
+        ASSERT_BYTES_EQ(tc, parsed_hash, h1, APR_SHA1_DIGESTSIZE);
+    }
+}
+abts_suite *
+G6_generate_token_hash(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G6_generate_token_hash");
+    abts_run_test(suite, G6_generate_token_hash_case, NULL);
+    return suite;
+}
+
+static void
+G7_cb_check_code_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_file_helper_cb_data cb;
+    totp_login_rec   new_entry, old_entry;
+    bool             rc;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = &cfg;
+    cb.exp = 3000; /* seconds; cb_* compare via apr_time_from_sec(exp), and
+                      timestamps are apr_time_t (microseconds) */
+
+    /* within expiry + code match + disallow_reuse -> res++ */
+    cfg.disallow_reuse = true;
+    cb.res = 0;
+    new_entry.timestamp = apr_time_from_sec(100);
+    new_entry.totp_code = 111111;
+    old_entry.timestamp = apr_time_from_sec(90);
+    old_entry.totp_code = 111111;
+    rc = cb_check_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 1, cb.res);
+
+    /* disallow_reuse=false -> res stays 0 */
+    cfg.disallow_reuse = false;
+    cb.res = 0;
+    new_entry.timestamp = apr_time_from_sec(100);
+    new_entry.totp_code = 222222;
+    old_entry.timestamp = apr_time_from_sec(80);
+    old_entry.totp_code = 222222;
+    rc = cb_check_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+
+    /* beyond expiry (diff > exp seconds) -> dropped */
+    cfg.disallow_reuse = true;
+    cb.res = 0;
+    new_entry.timestamp = apr_time_from_sec(3600);
+    new_entry.totp_code = 333333;
+    old_entry.timestamp = apr_time_from_sec(100);
+    old_entry.totp_code = 333333;
+    rc = cb_check_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, !rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+
+    /* code mismatch within expiry -> kept */
+    cfg.disallow_reuse = true;
+    cb.res = 0;
+    new_entry.timestamp = apr_time_from_sec(100);
+    new_entry.totp_code = 444444;
+    old_entry.timestamp = apr_time_from_sec(80);
+    old_entry.totp_code = 555555;
+    rc = cb_check_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+}
+abts_suite *
+G7_cb_check_code(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G7_cb_check_code");
+    abts_run_test(suite, G7_cb_check_code_case, NULL);
+    return suite;
+}
+
+static void
+G8_cb_verify_code_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_file_helper_cb_data cb;
+    totp_login_rec   new_entry, old_entry;
+    bool             rc;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = &cfg;
+    cb.exp = 3000;
+
+    /* exact (timestamp, code) -> res == 1 */
+    cb.res = 0;
+    new_entry.timestamp = 100;
+    new_entry.totp_code = 111111;
+    old_entry.timestamp = 100;
+    old_entry.totp_code = 111111;
+    rc = cb_verify_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 1, cb.res);
+
+    /* new entry (old == NULL) -> false */
+    cb.res = 0;
+    rc = cb_verify_code(&new_entry, NULL, &cb);
+    ABTS_TRUE(tc, !rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+
+    /* within expiry but ts differs -> res stays 0 */
+    cb.res = 0;
+    new_entry.timestamp = 110;
+    new_entry.totp_code = 111111;
+    old_entry.timestamp = 100;
+    old_entry.totp_code = 111111;
+    rc = cb_verify_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+}
+abts_suite *
+G8_cb_verify_code(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G8_cb_verify_code");
+    abts_run_test(suite, G8_cb_verify_code_case, NULL);
+    return suite;
+}
+
+static void
+G9_cb_rate_limit_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_file_helper_cb_data cb;
+    apr_time_t now, prev;
+    bool       rc;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cfg.rate_limit_seconds = 300;
+    cb.conf = &cfg;
+
+    /* apr_time_t is microseconds: build absolute instants from seconds. */
+    const apr_time_t base = apr_time_from_sec(1000);
+
+    /* curr equal prev -> dropped (not a new later login), res stays 0 */
+    cb.res = 0;
+    now = base;
+    prev = base;
+    rc = cb_rate_limit(&now, &prev, &cb);
+    ABTS_TRUE(tc, !rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+
+    /* curr within window of prev -> res++ */
+    cb.res = 0;
+    now = base + apr_time_from_sec(10);
+    prev = base;
+    rc = cb_rate_limit(&now, &prev, &cb);
+    ABTS_TRUE(tc, rc);
+    ABTS_INT_EQUAL(tc, 1, cb.res);
+
+    /* beyond window -> dropped */
+    cb.res = 0;
+    now = base + apr_time_from_sec(301);
+    prev = base;
+    rc = cb_rate_limit(&now, &prev, &cb);
+    ABTS_TRUE(tc, !rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+}
+abts_suite *
+G9_cb_rate_limit(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G9_cb_rate_limit");
+    abts_run_test(suite, G9_cb_rate_limit_case, NULL);
+    return suite;
+}
+
+/* ---- Red suites (desired behavior vs stubs) ------------------------------ */
+/* NOTE: each red suite asserts the desired (fixed) behavior; under the current
+ * stubs the assertion fails, so the suite is FAILED (red). The run_units
+ * wrapper treats that as an expected failure. */
+static unsigned int spy_acquires = 0;
+static unsigned int spy_releases = 0;
+
+static void *
+spy_acquire(const char *filepath, void *ctx)
+{
+    spy_acquires++;
+    (void) filepath; (void) ctx;
+    return ctx;
+}
+static void
+spy_release(void *lock, void *ctx)
+{
+    spy_releases++;
+    (void) lock; (void) ctx;
+}
+
+static void
+F1_lock_taken_case(abts_case *tc, void *data)
+{
+    /* F1: verify the lock hook fires around check_n_update_file_helper_pure.
+     * Under the stub (!TOTP_HAS_F1_FIX) the seam never invokes the spy, so
+     * spy_acquires==0 and the "released" assert fails -> red. */
+    const char       *filepath = apr_pstrcat(p, temp_dir, "/f1_target", NULL);
+    apr_status_t      st;
+    totp_lock_hooks   old_hooks, hooks;
+    totp_user_config  cfg;
+    totp_file_helper_cb_data cb;
+    apr_time_t        entry = apr_time_from_sec(42);
+
+    (void) data;
+
+    st = apr_file_remove(filepath, p);
+    if (APR_STATUS_IS_ENOENT(st))
+        st = APR_SUCCESS;
+
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.acquire = spy_acquire;
+    hooks.release = spy_release;
+    old_hooks = totp_core_set_lock_hooks(hooks);
+    spy_acquires = 0;
+    spy_releases = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = &cfg;
+
+    st = check_n_update_file_helper_pure(p, log_dummy, 0, filepath,
+                                         &entry, sizeof(entry),
+                                         cb_rate_limit, &cb);
+
+    ABTS_TRUE(tc, st == APR_SUCCESS);
+    ABTS_TRUE(tc, spy_acquires >= 1); /* stub: never fires -> red */
+    ABTS_TRUE(tc, spy_releases >= 1);
+
+    totp_core_set_lock_hooks(old_hooks);
+}
+abts_suite *
+F1_lock_taken(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F1_lock_taken");
+    abts_run_test(suite, F1_lock_taken_case, NULL);
+    return suite;
+}
+
+static void
+F2_token_expired_case(abts_case *tc, void *data)
+{
+    (void) data;
+    /* stub returns false -> expired-true assert fails -> red */
+    ABTS_TRUE(tc, token_is_expired(100, 200, 60));
+    ABTS_TRUE(tc, token_is_expired(100, 160, 60)); /* boundary */
+    ABTS_TRUE(tc, !token_is_expired(200, 100, 60)); /* before */
+}
+abts_suite *
+F2_token_expired(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F2_token_expired");
+    abts_run_test(suite, F2_token_expired_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_default_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, false, 5, 300, log_dummy, NULL);
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count); /* stub no-op -> 0 -> red */
+}
+abts_suite *
+F3_rating_limit_default(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_default");
+    abts_run_test(suite, F3_rating_limit_default_case, NULL);
+    return suite;
+}
+
+static void
+F4_scratch_consumed_case(abts_case *tc, void *data)
+{
+    static const unsigned int consumed[3] = { 123456, 0, 0 };
+    (void) data;
+    ABTS_TRUE(tc, cb_check_scratch_consumed(123456, consumed, 3)); /* stub false */
+    ABTS_TRUE(tc, !cb_check_scratch_consumed(999999, consumed, 3)); /* fresh */
+}
+abts_suite *
+F4_scratch_consumed(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F4_scratch_consumed");
+    abts_run_test(suite, F4_scratch_consumed_case, NULL);
+    return suite;
+}
+
+static void
+F5_redact_secret_case(abts_case *tc, void *data)
+{
+    const char *secret = "abcd12340"; /* contains '0' which the stub leaks */
+    const char *out = totp_redact_secret(p, secret);
+    const char *q;
+    (void) data;
+    /* output must contain no byte present in secret */
+    for (q = secret; *q; ++q) {
+        ABTS_TRUE(tc, strchr(out, *q) == NULL);
+    }
+}
+abts_suite *
+F5_redact_secret(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F5_redact_secret");
+    abts_run_test(suite, F5_redact_secret_case, NULL);
+    return suite;
+}
+
+static void
+F6_session_value_case(abts_case *tc, void *data)
+{
+    const char *raw = "123456"; /* stub returns this -> output==raw -> red */
+    (void) data;
+    ABTS_TRUE(tc, strcmp(session_stored_value(p, raw), raw) != 0);
+}
+abts_suite *
+F6_session_value(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F6_session_value");
+    abts_run_test(suite, F6_session_value_case, NULL);
+    return suite;
+}
+
+static void
+F7_disallow_reuse_default_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, true, 1, 300, log_dummy, NULL);
+    ABTS_TRUE(tc, cfg.disallow_reuse == true); /* stub no-op leaves false */
+}
+abts_suite *
+F7_disallow_reuse_default(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F7_disallow_reuse_default");
+    abts_run_test(suite, F7_disallow_reuse_default_case, NULL);
+    return suite;
+}
+
+static void
+F8_ct_memcmp_case(abts_case *tc, void *data)
+{
+    unsigned char a[20], b[20];
+    (void) data;
+    memset(a, 0x5a, sizeof(a));
+    memset(b, 0x5b, sizeof(b));
+    ABTS_TRUE(tc, ct_memcmp((const char *) a, (const char *) a, 20) == 0);
+    ABTS_TRUE(tc, ct_memcmp((const char *) a, (const char *) b, 20) != 0);
+}
+abts_suite *
+F8_ct_memcmp(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F8_ct_memcmp");
+    abts_run_test(suite, F8_ct_memcmp_case, NULL);
+    return suite;
+}

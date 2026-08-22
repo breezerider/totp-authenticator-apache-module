@@ -1,0 +1,8 @@
+#!/usr/bin/perl
+
+use strict;
+use warnings;
+use Apache::Test;
+use Apache::TestRun;
+
+Apache::TestRun->new->run(@ARGV);

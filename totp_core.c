@@ -17,6 +17,43 @@
 #define min(a,b)      (((a) < (b)) ? (a) : (b))
 #define TOTP_LINE_MAX 8192   /* replaces httpd MAX_STRING_LEN (HUGE_STRING_LEN 8192) */
 
+/* Test-owned lock hook seam (additive, NULL-safe). Default: no hooks, so the
+ * historical no-lock behavior is preserved. */
+static totp_lock_hooks totp_lock_hooks_state = { NULL, NULL, NULL };
+
+totp_lock_hooks
+totp_core_set_lock_hooks(totp_lock_hooks h)
+{
+    totp_lock_hooks old = totp_lock_hooks_state;
+    totp_lock_hooks_state = h;
+    return old;
+}
+
+static void *
+totp_lock_acquire(const char *filepath)
+{
+#ifndef TOTP_HAS_F1_FIX
+    /* stub seam: never invoke hooks, so the F1 spy records nothing (red) */
+    (void) filepath;
+    return NULL;
+#else
+    if (totp_lock_hooks_state.acquire)
+        return totp_lock_hooks_state.acquire(filepath, totp_lock_hooks_state.ctx);
+    return NULL;
+#endif
+}
+
+static void
+totp_lock_release(void *lock)
+{
+#ifndef TOTP_HAS_F1_FIX
+    (void) lock;
+#else
+    if (lock && totp_lock_hooks_state.release)
+        totp_lock_hooks_state.release(lock, totp_lock_hooks_state.ctx);
+#endif
+}
+
 bool
 is_digit_str(const char *val)
 {
@@ -331,6 +368,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_size_t      entry_pos;
     apr_time_t      entry_time;
     const char     *file_data;
+    void           *this_lock;
 
     tmp_filepath = apr_psprintf(pool, "%s.%" APR_TIME_T_FMT, filepath, timestamp);
 
@@ -349,6 +387,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         return status;
     }
 
+    this_lock = totp_lock_acquire(filepath);
+
     status = apr_file_open(&target_file, filepath,
                            APR_FOPEN_READ,
                            APR_FPROT_OS_DEFAULT,
@@ -357,6 +397,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         log(log_ctx, TOTP_LOG_ERR, status,
             "totp_update_file_helper: could not open target file \"%s\"",
             filepath);
+        totp_lock_release(this_lock);
         apr_file_close(tmp_file);
         return status;
     }
@@ -368,6 +409,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not get target file \"%s\" size",
                 filepath);
+            totp_lock_release(this_lock);
             apr_file_close(tmp_file);
             return status;
         }
@@ -377,6 +419,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not load target file \"%s\" into memory",
                 filepath);
+            totp_lock_release(this_lock);
             apr_file_close(tmp_file);
             return status;
         }
@@ -401,6 +444,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
                         log(log_ctx, TOTP_LOG_ERR, status,
                             "totp_update_file_helper: could not write to temporary file \"%s\"",
                             tmp_filepath);
+                        totp_lock_release(this_lock);
                         apr_mmap_delete(target_mmap);
                         apr_file_close(tmp_file);
                         return status;
@@ -431,6 +475,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not write to temporary file \"%s\"",
                 tmp_filepath);
+            totp_lock_release(this_lock);
             apr_file_close(tmp_file);
             return status;
         }
@@ -447,9 +492,11 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         log(log_ctx, TOTP_LOG_ERR, status,
             "totp_update_file_helper: unable to move file \"%s\" to \"%s\"",
             tmp_filepath, filepath);
+        totp_lock_release(this_lock);
         return status;
     }
 
+    totp_lock_release(this_lock);
     return APR_SUCCESS;
 }
 

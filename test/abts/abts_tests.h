@@ -1,0 +1,66 @@
+/* Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#ifndef APR_TEST_INCLUDES
+#define APR_TEST_INCLUDES
+
+#include "abts.h"
+#include "testutil.h"
+
+/* Green suites: current correct behavior. */
+abts_suite *G1_is_digit_str(abts_suite *suite);
+abts_suite *G2_is_alnum_str(abts_suite *suite);
+abts_suite *G3_to_totp_timestamp(abts_suite *suite);
+abts_suite *G4_hmac_sha1(abts_suite *suite);
+abts_suite *G5_generate_totp_code(abts_suite *suite);
+abts_suite *G6_generate_token_hash(abts_suite *suite);
+abts_suite *G7_cb_check_code(abts_suite *suite);
+abts_suite *G8_cb_verify_code(abts_suite *suite);
+abts_suite *G9_cb_rate_limit(abts_suite *suite);
+
+/* Red suites: desired behavior against stubs (expected to fail). */
+abts_suite *F1_lock_taken(abts_suite *suite);
+abts_suite *F2_token_expired(abts_suite *suite);
+abts_suite *F3_rating_limit_default(abts_suite *suite);
+abts_suite *F4_scratch_consumed(abts_suite *suite);
+abts_suite *F5_redact_secret(abts_suite *suite);
+abts_suite *F6_session_value(abts_suite *suite);
+abts_suite *F7_disallow_reuse_default(abts_suite *suite);
+abts_suite *F8_ct_memcmp(abts_suite *suite);
+
+const struct testlist {
+    abts_suite *(*func)(abts_suite *suite);
+} alltests[] = {
+    {G1_is_digit_str},
+    {G2_is_alnum_str},
+    {G3_to_totp_timestamp},
+    {G4_hmac_sha1},
+    {G5_generate_totp_code},
+    {G6_generate_token_hash},
+    {G7_cb_check_code},
+    {G8_cb_verify_code},
+    {G9_cb_rate_limit},
+    {F1_lock_taken},
+    {F2_token_expired},
+    {F3_rating_limit_default},
+    {F4_scratch_consumed},
+    {F5_redact_secret},
+    {F6_session_value},
+    {F7_disallow_reuse_default},
+    {F8_ct_memcmp}
+};
+
+#endif /* APR_TEST_INCLUDES */
