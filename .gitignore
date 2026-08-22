@@ -5,3 +5,4 @@
 *.slo
 build/
 test/state/
+.ristretto/

@@ -1,5 +1,5 @@
 APXS=apxs
-SOURCE= mod_authn_totp.c
+SOURCE= mod_authn_totp.c totp_core.c
 
 .PHONY: all
 all: $(SOURCE)

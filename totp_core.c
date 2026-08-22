@@ -1,0 +1,554 @@
+/* Pure TOTP core logic extracted from mod_authn_totp.c.
+ * Links only APR (-lapr-1). No httpd headers, no request_rec.
+ */
+#include "totp_core.h"
+
+#include <string.h>
+#include <stdlib.h>
+
+#include "apr_lib.h"            /* for apr_isdigit, apr_isalnum */
+#include "apr_strings.h"        /* string manipulation routines */
+#include "apr_file_io.h"        /* file IO routines */
+#include "apr_mmap.h"           /* for apr_mmap_t */
+#include "apr_encode.h"         /* for apr_pdecode_base32 */
+#include "apr_sha1.h"           /* for APR_SHA1_DIGESTSIZE */
+
+#define max(a,b)      (((a) > (b)) ? (a) : (b))
+#define min(a,b)      (((a) < (b)) ? (a) : (b))
+#define TOTP_LINE_MAX 8192   /* replaces httpd MAX_STRING_LEN (HUGE_STRING_LEN 8192) */
+
+bool
+is_digit_str(const char *val)
+{
+    const char     *tmp = val;
+    for (; *tmp; ++tmp)
+        if (!apr_isdigit(*tmp))
+            return false;
+    return true;
+}
+
+bool
+is_alnum_str(const char *val)
+{
+    const char     *tmp = val;
+    for (; *tmp; ++tmp)
+        if (!apr_isalnum(*tmp))
+            return false;
+    return true;
+}
+
+apr_time_t
+to_totp_timestamp(apr_time_t ts)
+{
+    /* count number of 30-second intervals */
+    return apr_time_sec(ts) / 30;
+}
+
+void
+hmac_sha1(const unsigned char *key, unsigned int keyLength,
+          const unsigned char *data, unsigned int dataLength,
+          unsigned char *result, unsigned int resultLength)
+{
+    int             i;
+    apr_sha1_ctx_t  ctx;
+
+    unsigned char   sha[APR_SHA1_DIGESTSIZE];
+    unsigned char   tmp_key[64];
+    unsigned char   hashed_key[APR_SHA1_DIGESTSIZE];
+
+    if (keyLength > 64) {
+        apr_sha1_init(&ctx);
+        apr_sha1_update(&ctx, key, keyLength);
+        apr_sha1_final(hashed_key, &ctx);
+        key = hashed_key;
+        keyLength = APR_SHA1_DIGESTSIZE;
+    }
+
+    for (i = 0; i < keyLength; ++i) {
+        tmp_key[i] = key[i] ^ 0x36;
+    }
+    memset(tmp_key + keyLength, 0x36, 64 - keyLength);
+
+    apr_sha1_init(&ctx);
+    apr_sha1_update(&ctx, tmp_key, 64);
+    apr_sha1_update(&ctx, data, dataLength);
+    apr_sha1_final(sha, &ctx);
+
+    for (i = 0; i < keyLength; ++i) {
+        tmp_key[i] = key[i] ^ 0x5C;
+    }
+    memset(tmp_key + keyLength, 0x5C, 64 - keyLength);
+
+    apr_sha1_init(&ctx);
+    apr_sha1_update(&ctx, tmp_key, 64);
+    apr_sha1_update(&ctx, sha, APR_SHA1_DIGESTSIZE);
+    apr_sha1_final(sha, &ctx);
+
+    memset(result, 0, resultLength);
+    if (resultLength > APR_SHA1_DIGESTSIZE) {
+        resultLength = APR_SHA1_DIGESTSIZE;
+    }
+    memcpy(result, sha, resultLength);
+
+    memset(hashed_key, 0, sizeof(hashed_key));
+    memset(sha, 0, sizeof(sha));
+    memset(tmp_key, 0, sizeof(tmp_key));
+}
+
+unsigned int
+generate_totp_code(apr_time_t timestamp, const totp_user_config *totp_config)
+{
+    unsigned char   hash[APR_SHA1_DIGESTSIZE];
+    const size_t    challenge_size = sizeof(apr_time_t);
+    unsigned char   challenge_data[sizeof(apr_time_t)];
+    unsigned int    totp_code = 0;
+    int             j, offset;
+
+    for (j = challenge_size; j--; timestamp >>= 8)
+        challenge_data[j] = timestamp;
+
+    hmac_sha1(totp_config->shared_key,
+              totp_config->shared_key_len,
+              challenge_data, challenge_size, hash, APR_SHA1_DIGESTSIZE);
+    offset = hash[APR_SHA1_DIGESTSIZE - 1] & 0xF;
+    for (j = 0; j < 4; ++j) {
+        totp_code <<= 8;
+        totp_code |= hash[offset + j];
+    }
+    memset(hash, 0, sizeof(hash));
+    totp_code &= 0x7FFFFFFF;
+    totp_code %= 1000000;
+
+    return totp_code;
+}
+
+unsigned char *
+generate_token_hash(apr_pool_t *pool, apr_time_t timestamp, unsigned int totp_code,
+                    const totp_user_config *totp_config)
+{
+    const apr_size_t challenge_len = sizeof(apr_time_t) + sizeof(unsigned int);
+    unsigned char   challenge_data[challenge_len];
+    unsigned char  *hash = apr_palloc(pool, APR_SHA1_DIGESTSIZE);
+
+    memcpy(challenge_data, &totp_code, sizeof(unsigned int));
+    memcpy(challenge_data + sizeof(unsigned int), &timestamp, sizeof(apr_time_t));
+
+    hmac_sha1(totp_config->shared_key,
+              totp_config->shared_key_len,
+              challenge_data, challenge_len, hash, APR_SHA1_DIGESTSIZE);
+
+    return hash;
+}
+
+bool
+cb_check_code(const void *new, const void *old, totp_file_helper_cb_data *data)
+{
+    if (old) {
+        const apr_time_t timedelta = apr_time_from_sec(data->exp);
+        totp_login_rec *pNew = (totp_login_rec *) new;
+        totp_login_rec *pOld = (totp_login_rec *) old;
+
+        if ((pNew->timestamp - pOld->timestamp) <= timedelta) {
+            if ((pNew->totp_code == pOld->totp_code) && data->conf->disallow_reuse)
+                data->res++;
+            return true;
+        }
+        return false;
+    } else {
+        return true;
+    }
+}
+
+bool
+cb_verify_code(const void *new, const void *old, totp_file_helper_cb_data *data)
+{
+    if (old) {
+        const apr_time_t timedelta = apr_time_from_sec(data->exp);
+        totp_login_rec *pNew = (totp_login_rec *) new;
+        totp_login_rec *pOld = (totp_login_rec *) old;
+
+        if ((pNew->timestamp - pOld->timestamp) <= timedelta) {
+            if ((pOld->timestamp == pNew->timestamp) &&
+                (pOld->totp_code == pNew->totp_code))
+                data->res++;
+            return true;
+        }
+        return false;
+    } else {
+        return false;
+    }
+}
+
+bool
+cb_rate_limit(const void *new, const void *old, totp_file_helper_cb_data *data)
+{
+    if (old) {
+        apr_time_t      curr = *((apr_time_t *) new);
+        apr_time_t      prev = *((apr_time_t *) old);
+
+        if (curr > prev) {
+            if ((curr - prev) <= apr_time_from_sec(data->conf->rate_limit_seconds)) {
+                data->res++;
+                return true;
+            }
+        }
+        return false;
+    } else {
+        return true;
+    }
+}
+
+totp_user_config *
+read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
+                      const char *user, const char *token_dir)
+{
+    const char     *psep = " ";
+    char           *config_filename;
+    char           *token, *last;
+    char            line[TOTP_LINE_MAX];
+    unsigned int    line_no = 0;
+    apr_status_t    status;
+    apr_file_t     *config_file;
+    totp_user_config *user_config = NULL;
+
+    config_filename = apr_psprintf(pool, "%s/%s", token_dir, user);
+
+    status = apr_file_open(&config_file, config_filename,
+                           APR_FOPEN_READ | APR_FOPEN_BUFFERED,
+                           APR_FPROT_OS_DEFAULT, pool);
+
+    if (status != APR_SUCCESS) {
+        log(log_ctx, TOTP_LOG_ERR, status,
+            "read_user_config: could not open user configuration file \"%s\"",
+            config_filename);
+        return NULL;
+    }
+
+    user_config = apr_palloc(pool, sizeof(*user_config));
+    memset(user_config, 0, sizeof(*user_config));
+
+    while (apr_file_gets(line, sizeof(line), config_file) == APR_SUCCESS) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r'))
+            line[--len] = '\0';
+        line_no++;
+        if (!line[0])
+            continue;
+        if (line[0] == '"') {
+            token = apr_strtok(&line[2], psep, &last);
+            if (token != NULL) {
+                if (0 == apr_strnatcmp(token, "DISALLOW_REUSE")) {
+                    user_config->disallow_reuse = true;
+                } else if (0 == apr_strnatcmp(token, "WINDOW_SIZE")) {
+                    token = apr_strtok(NULL, psep, &last);
+
+                    if (!is_digit_str(token))
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: window size value \"%s\" contains invalid characters at line %d",
+                            token, line_no);
+                    else
+                        user_config->window_size =
+                            max(0, min(apr_atoi64(token), 32));
+                } else if (0 == apr_strnatcmp(token, "RATE_LIMIT")) {
+                    token = apr_strtok(NULL, psep, &last);
+
+                    if (!is_digit_str(token))
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: rate limit count value \"%s\" contains invalid characters at line %d",
+                            token, line_no);
+                    else
+                        user_config->rate_limit_count =
+                            max(0, min(apr_atoi64(token), 5));
+
+                    token = apr_strtok(NULL, psep, &last);
+
+                    if (!is_digit_str(token)) {
+                        user_config->rate_limit_count = 0;
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: rate limit seconds value \"%s\" contains invalid characters at line %d",
+                            token, line_no);
+                    } else
+                        user_config->rate_limit_seconds =
+                            max(0, min(apr_atoi64(token), 300));
+                } else
+                    log(log_ctx, TOTP_LOG_DEBUG, 0,
+                        "read_user_config: unrecognized directive \"%s\" at line %d",
+                        line, line_no);
+
+            } else
+                log(log_ctx, TOTP_LOG_DEBUG, 0,
+                    "read_user_config: skipping comment line \"%s\" at line %d",
+                    line, line_no);
+        }
+        else if (!user_config->shared_key) {
+            token = apr_pstrdup(pool, line);
+            user_config->shared_key =
+                apr_pdecode_base32(pool, token, strlen(token), APR_ENCODE_NONE,
+                                   &user_config->shared_key_len);
+            if (!user_config->shared_key) {
+                log(log_ctx, TOTP_LOG_ERR, 0,
+                    "read_user_config: could not find a valid BASE32 encoded secret at line %d",
+                    line_no);
+                apr_file_close(config_file);
+                return NULL;
+            }
+        }
+        else {
+            token = apr_pstrdup(pool, line);
+            if (!is_digit_str(token))
+                log(log_ctx, TOTP_LOG_ERR, 0,
+                    "read_user_config: scratch code \"%s\" contains invalid characters and was skipped at line %d",
+                    line, line_no);
+            else if (user_config->scratch_codes_count < 10)
+                user_config->scratch_codes[user_config->scratch_codes_count++]
+                    = apr_atoi64(token);
+            else
+                log(log_ctx, TOTP_LOG_ERR, 0,
+                    "read_user_config: scratch code \"%s\" at line %d was skipped, only 10 scratch codes per user are supported",
+                    line, line_no);
+        }
+    }
+
+    apr_file_close(config_file);
+
+    return user_config;
+}
+
+apr_status_t
+check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
+                                const char *filepath, const void *entry,
+                                apr_size_t entry_size, totp_file_helper_cb cb_check,
+                                totp_file_helper_cb_data *cb_data)
+{
+    apr_status_t    status;
+    const char     *tmp_filepath;
+    apr_file_t     *tmp_file;
+    apr_file_t     *target_file;
+    apr_finfo_t     target_finfo;
+    apr_mmap_t     *target_mmap;
+    apr_size_t      bytes_written;
+    apr_time_t      timestamp = *((apr_time_t *) entry);
+    apr_size_t      entry_pos;
+    apr_time_t      entry_time;
+    const char     *file_data;
+
+    tmp_filepath = apr_psprintf(pool, "%s.%" APR_TIME_T_FMT, filepath, timestamp);
+
+    status = apr_file_open(&tmp_file, tmp_filepath,
+                           APR_FOPEN_EXCL |
+                           APR_FOPEN_WRITE |
+                           APR_FOPEN_CREATE |
+                           APR_FOPEN_BUFFERED |
+                           APR_FOPEN_TRUNCATE,
+                           APR_UREAD | APR_UWRITE,
+                           pool);
+    if (APR_SUCCESS != status) {
+        log(log_ctx, TOTP_LOG_ERR, status,
+            "totp_update_file_helper: could not create temporary file \"%s\"",
+            tmp_filepath);
+        return status;
+    }
+
+    status = apr_file_open(&target_file, filepath,
+                           APR_FOPEN_READ,
+                           APR_FPROT_OS_DEFAULT,
+                           pool);
+    if ((APR_SUCCESS != status) && (APR_ENOENT != status)) {
+        log(log_ctx, TOTP_LOG_ERR, status,
+            "totp_update_file_helper: could not open target file \"%s\"",
+            filepath);
+        apr_file_close(tmp_file);
+        return status;
+    }
+
+    if (APR_ENOENT != status) {
+        if ((status =
+             apr_file_info_get(&target_finfo, APR_FINFO_SIZE,
+                               target_file)) != APR_SUCCESS) {
+            log(log_ctx, TOTP_LOG_ERR, status,
+                "totp_update_file_helper: could not get target file \"%s\" size",
+                filepath);
+            apr_file_close(tmp_file);
+            return status;
+        }
+        if ((status =
+             apr_mmap_create(&target_mmap, target_file, 0, target_finfo.size,
+                             APR_MMAP_READ, pool)) != APR_SUCCESS) {
+            log(log_ctx, TOTP_LOG_ERR, status,
+                "totp_update_file_helper: could not load target file \"%s\" into memory",
+                filepath);
+            apr_file_close(tmp_file);
+            return status;
+        }
+
+        apr_file_close(target_file);
+
+        file_data = target_mmap->mm;
+        for (entry_pos = 0; entry_pos < target_mmap->size;
+             entry_pos += entry_size, file_data += entry_size) {
+            entry_time = *((apr_time_t *) file_data);
+
+            if (timestamp >= entry_time) {
+                if ((*cb_check) (entry, file_data, cb_data)) {
+                    log(log_ctx, TOTP_LOG_DEBUG, 0,
+                        "totp_update_file_helper: entry %ld is kept, cb_data->res = %u",
+                        entry_time, cb_data->res);
+                    bytes_written = entry_size;
+                    if (((status =
+                          apr_file_write(tmp_file, file_data,
+                                         &bytes_written)) != APR_SUCCESS)
+                        || (bytes_written != entry_size)) {
+                        log(log_ctx, TOTP_LOG_ERR, status,
+                            "totp_update_file_helper: could not write to temporary file \"%s\"",
+                            tmp_filepath);
+                        apr_mmap_delete(target_mmap);
+                        apr_file_close(tmp_file);
+                        return status;
+                    }
+                } else {
+                    log(log_ctx, TOTP_LOG_DEBUG, 0,
+                        "totp_update_file_helper: entry %ld is NOT kept, cb_data->res = %u",
+                        entry_time, cb_data->res);
+                }
+            } else {
+                log(log_ctx, TOTP_LOG_DEBUG, 0,
+                    "totp_update_file_helper: entry %ld is in the future and will be dropped",
+                    entry_time);
+            }
+        }
+
+        apr_mmap_delete(target_mmap);
+    }
+
+    if ((*cb_check) (entry, NULL, cb_data)) {
+        log(log_ctx, TOTP_LOG_DEBUG, 0,
+            "totp_update_file_helper: adding new entry %ld, cb_data->res = %u",
+            timestamp, cb_data->res);
+        bytes_written = entry_size;
+        if (((status =
+              apr_file_write(tmp_file, entry, &bytes_written)) != APR_SUCCESS)
+            || (bytes_written != entry_size)) {
+            log(log_ctx, TOTP_LOG_ERR, status,
+                "totp_update_file_helper: could not write to temporary file \"%s\"",
+                tmp_filepath);
+            apr_file_close(tmp_file);
+            return status;
+        }
+    } else {
+        log(log_ctx, TOTP_LOG_DEBUG, 0,
+            "totp_update_file_helper: NOT adding new entry %ld, cb_data->res = %u",
+            timestamp, cb_data->res);
+    }
+
+    apr_file_close(tmp_file);
+
+    status = apr_file_rename(tmp_filepath, filepath, pool);
+    if (APR_SUCCESS != status) {
+        log(log_ctx, TOTP_LOG_ERR, status,
+            "totp_update_file_helper: unable to move file \"%s\" to \"%s\"",
+            tmp_filepath, filepath);
+        return status;
+    }
+
+    return APR_SUCCESS;
+}
+
+const char *
+generate_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
+                          apr_time_t timestamp, unsigned int totp_code,
+                          const totp_user_config *cfg)
+{
+    const char     *challenge;
+    const char     *token;
+    const char     *hash;
+
+    hash = generate_token_hash(pool, timestamp, totp_code, cfg);
+
+    token =
+        apr_pencode_base64_binary(pool, hash, APR_SHA1_DIGESTSIZE,
+                                  APR_ENCODE_NONE, NULL);
+    challenge =
+        apr_pencode_base64_binary(pool, (unsigned char *) &timestamp,
+                                  sizeof(apr_time_t), APR_ENCODE_NONE, NULL);
+
+    token = apr_pstrcat(pool, challenge, ".", token, NULL);
+
+    log(log_ctx, TOTP_LOG_DEBUG, 0,
+        "generate_authn_token: time %" APR_TIME_T_FMT
+        ", TOTP code \"%6.6u\" -> token \"%s\"",
+        timestamp, totp_code, token);
+
+    return token;
+}
+
+bool
+parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
+                       const char *token, apr_time_t *timestamp,
+                       unsigned char **hash)
+{
+    char           *input = apr_pmemdup(pool, token, strlen(token) + 1);
+    char           *value, *last;
+    const char     *psep = ".";
+    const char     *tmp;
+    apr_size_t      len = 0;
+    apr_status_t    status;
+
+    log(log_ctx, TOTP_LOG_DEBUG, 0,
+        "parse_authn_token: token parsed \"%s\"", token);
+
+    value = apr_strtok(input, psep, &last);
+    if (value != NULL) {
+        if (timestamp) {
+            status =
+                apr_decode_base64_binary(NULL, value, APR_ENCODE_STRING,
+                                         APR_ENCODE_NONE, &len);
+            if (len == sizeof(apr_time_t))
+                status =
+                    apr_decode_base64_binary((unsigned char *) timestamp, value,
+                                             APR_ENCODE_STRING, APR_ENCODE_NONE,
+                                             &len);
+
+            if ((status != APR_SUCCESS) || (len != sizeof(apr_time_t))) {
+                log(log_ctx, TOTP_LOG_ERR,
+                    status,
+                    "parse_authn_token: failed to decode the timestamp");
+                return false;
+            }
+        }
+
+        value = apr_strtok(NULL, psep, &last);
+        if (!value) {
+            log(log_ctx, TOTP_LOG_ERR,
+                0, "parse_authn_token: hash string is absent");
+            return false;
+        } else if (hash) {
+                status =
+                    apr_decode_base64_binary(NULL, value, APR_ENCODE_STRING,
+                                             APR_ENCODE_NONE, &len);
+            if (len == APR_SHA1_DIGESTSIZE)
+                status =
+                    apr_decode_base64_binary(*hash, value, APR_ENCODE_STRING,
+                                             APR_ENCODE_NONE, &len);
+
+            if ((status != APR_SUCCESS) || (len != APR_SHA1_DIGESTSIZE)) {
+                log(log_ctx, TOTP_LOG_ERR,
+                    status,
+                    "parse_authn_token: failed to decode the hash");
+                return false;
+            }
+        }
+    } else {
+        log(log_ctx, TOTP_LOG_DEBUG, 0,
+            "parse_authn_token: token \"%s\" could not be split", token);
+        return false;
+    }
+
+    tmp = apr_pencode_base16_binary(pool, *hash, APR_SHA1_DIGESTSIZE,
+                                    APR_ENCODE_COLON, NULL);
+    log(log_ctx, TOTP_LOG_DEBUG, 0,
+        "parse_authn_token: token -> time %" APR_TIME_T_FMT
+        ", hash \"%s\"", token, timestamp ? *timestamp : 0L,
+        hash ? tmp : "<NULL>");
+
+    return true;
+}
