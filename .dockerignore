@@ -2,7 +2,6 @@
 .ristretto
 build/
 docs/
-docker/
 t/conf/httpd.conf
 t/conf/apache_test_config.pm
 t/htdocs/index.html
