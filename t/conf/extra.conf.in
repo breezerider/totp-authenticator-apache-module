@@ -25,8 +25,8 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
     SessionCookieName totp path=/
 </Directory>
 
-# Require-deny proof (contract crit 14): authenticates with valid TOTP but the
-# Directory's Require denies all authenticated users -> 403.
+# Require-deny proof (contract crit 14): an authenticated user is blocked by a
+# Require that excludes their username -> 403 (not a re-prompt 401).
 <Directory "@serverroot@/htdocs/protected/deny">
     AuthType Basic
     AuthName "TOTP test-denied area"
@@ -36,5 +36,10 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
     TOTPAuthStateDir @serverroot@/state
     TOTPExpires 360
 
-    Require user someoneelse
+    <RequireAll>
+        Require valid-user
+        <RequireNone>
+            Require user usernoreuse
+        </RequireNone>
+    </RequireAll>
 </Directory>
