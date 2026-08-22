@@ -1,6 +1,5 @@
 # T06 — tampered cookie -> 401 (green, current behavior).
 # Garbage session cookie must be rejected.
-package T06TamperedCookie;
 
 use strict;
 use warnings FATAL => 'all';

@@ -1,5 +1,4 @@
 # T02 — invalid 6-digit code -> 401 (green, current behavior).
-package T02InvalidCode;
 
 use strict;
 use warnings FATAL => 'all';

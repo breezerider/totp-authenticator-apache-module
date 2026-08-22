@@ -1,5 +1,4 @@
 # T04 — valid scratch code -> 2xx (green, current behavior).
-package T04ValidScratch;
 
 use strict;
 use warnings FATAL => 'all';

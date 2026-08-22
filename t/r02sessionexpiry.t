@@ -1,7 +1,6 @@
 # R02 — red-TODO (contract F2): a session cookie replayed after `expires`
 # should be rejected 401; today the server lacks expiry, so replay across the
 # window still 200. Desired red confirmed on a real clock window boundary.
-package R02SessionExpiry;
 
 use strict;
 use warnings FATAL => 'all';
@@ -9,7 +8,7 @@ use warnings FATAL => 'all';
 use Apache::Test;
 use Apache::TestRequest;
 use File::Basename qw(dirname);
-use lib dirname(__FILE__) . '/../lib';
+use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 use Test::More ();

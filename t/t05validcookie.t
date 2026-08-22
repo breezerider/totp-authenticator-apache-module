@@ -1,7 +1,6 @@
 # T05 — valid session cookie -> 200 without Basic header (green, current behavior).
 # The TOTP authentication path stores a session cookie on a successful Basic
 # auth; a subsequent request presenting just that cookie should pass.
-package T05ValidCookie;
 
 use strict;
 use warnings FATAL => 'all';
@@ -9,7 +8,7 @@ use warnings FATAL => 'all';
 use Apache::Test;
 use Apache::TestRequest;
 use File::Basename qw(dirname);
-use lib dirname(__FILE__) . '/../lib';
+use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 

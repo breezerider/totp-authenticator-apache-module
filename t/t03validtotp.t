@@ -1,6 +1,5 @@
 # T03 — valid current TOTP code -> 2xx (green, current behavior).
 # Computes the live TOTP code for the fixture secret at request time.
-package T03ValidTotp;
 
 use strict;
 use warnings FATAL => 'all';
@@ -8,7 +7,7 @@ use warnings FATAL => 'all';
 use Apache::Test;
 use Apache::TestRequest;
 use File::Basename qw(dirname);
-use lib dirname(__FILE__) . '/../lib';
+use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
 

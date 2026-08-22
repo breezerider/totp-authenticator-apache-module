@@ -1,7 +1,6 @@
 # R01 — red-TODO (contract F4): scratch code reused within the window should be
 # 401, today authenticates 200. The buggy behavior keeps the FIRST use working;
 # a second use of the same scratch code currently SUCCEEDS. Semicolon-free.
-package R01ScratchReuse;
 
 use strict;
 use warnings FATAL => 'all';
