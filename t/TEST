@@ -2,7 +2,13 @@
 
 use strict;
 use warnings;
+use File::Path qw(remove_tree);
 use Apache::Test;
 use Apache::TestRun;
+
+# Reset the runtime state dir so a previous integration run's consumed codes,
+# logins and scratch usage don't poison this run (state persists in t/state/).
+remove_tree('state');
+mkdir 'state';
 
 Apache::TestRun->new->run(@ARGV);
