@@ -12,26 +12,66 @@ Implementation follows the [Google Authenticator open source standard](https://g
 
 ## Build
 
-### Debian Linux and its derivative distributions
+The module is built with [CMake](https://cmake.org/) (out-of-source, into
+`build/`). `apxs` is used query-only (`-q INCLUDEDIR/LIBEXECDIR`) and
+`apr-1-config` for APR flags — see `cmake/FindAPACHE.cmake` and
+`cmake/FindAPR.cmake`.
 
-1. Install build dependencies:
+### Dependencies
 
-```
-apt-get install apache2-dev
-```
+- `apache2-dev` (provides `apxs`) — Debian/Ubuntu
+- `libapr1-dev` (provides `apr-1-config`) and APR util — Debian/Ubuntu
+- `cmake` and a C compiler
+- For the integration suite (`t/TEST`): a running `httpd`, `Apache::Test`
+  (CPAN dist `Apache-Test`), and `Digest::HMAC_SHA1`.
 
-2. Checkout the repository and enter its root directory:
-
-```
-git clone https://github.com/breezerider/totp-authenticator-apache-module.git
-cd totp-authenticator-apache-module
-```
-
-3. Build using [`make`](https://www.gnu.org/software/make/) to build the package:
+### Build the module shared object
 
 ```
-make
-make install
+rm -rf build && cmake -S . -B build
+cmake --build build -j --target mod_authn_totp
+```
+
+This produces `build/mod_authn_totp.so` (unversioned, `PREFIX ""`). The pure
+core (`totp_core.c`) is compiled once as an OBJECT library and linked into
+both the module DSO and the unit test binaries.
+
+### Install the module
+
+```
+sudo cmake --build build --target install-module
+```
+
+copies `mod_authn_totp.so` to `$(apxs -q LIBEXECDIR)` (e.g. `/usr/lib64/apache2`).
+
+### Run the tests
+
+The unit suite is gated by CTest:
+
+```
+cmake --build build -j --target test_units run_units
+ctest --test-dir build -R '^unit$' --output-on-failure
+```
+
+The `unit` test runs `run_units`, which reproduces the module's guarantee:
+green G1..G9 suites pass and a predeclared expected-fail subset (F1..F7, the
+not-yet-fixed audit findings) is allowed to fail — exit 0 only if nothing
+outside that set fails.
+
+The full HTTP integration suite boots an isolated Apache on the test port and
+covers 7 green (401 invalid / tamper / no-creds, 2xx valid TOTP / scratch /
+cookie) plus 4 red-TODO (F2 expiry, F4 scratch-reuse, F7 noreuse-replay, F5
+secret-log) cases:
+
+```
+ctest --test-dir build -R '^integration$' --output-on-failure   # needs live httpd
+```
+
+`t/00-cross-check.t` proves the Perl TOTP code generator used by the
+integration suite agrees with the C core (RFC 6238 KAT vectors):
+
+```
+prove -I t/lib t/00-cross-check.t
 ```
 
 4. Extend you existing site configuration with setting for basic authentication:

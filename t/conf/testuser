@@ -1,5 +1,6 @@
-# test-only key (never production)
-JBSWY3DPFHPK3PPSJXNSH6STGNCIKK4ZO
-RATE_LIMIT 5 300
+# test-only fixture user (never production).
+# Secret = RFC 6238 SHA1 reference key "12345678901234567890".
+GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
 WINDOW_SIZE 1
+RATE_LIMIT 5 300
 12345678

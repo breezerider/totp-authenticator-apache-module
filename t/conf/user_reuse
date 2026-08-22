@@ -1,0 +1,7 @@
+# test-only fixture user (never production).
+# Reuse of a code within the window: allowed (no DISALLOW_REUSE).
+# Secret = RFC 6238 SHA1 reference key "12345678901234567890".
+GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+WINDOW_SIZE 1
+RATE_LIMIT 5 300
+12345678
