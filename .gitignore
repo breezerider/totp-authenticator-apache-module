@@ -8,6 +8,7 @@ Testing/
 test/state/
 test/units
 test/run_units
+t/state/
 .ristretto/
 # Apache::Test generated runtime artifacts
 t/conf/httpd.conf
