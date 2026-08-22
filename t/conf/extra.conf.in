@@ -16,7 +16,7 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
     # Test-only config; the module may be compiled from source in-tree.
     TOTPAuthTokenDir t/conf
     TOTPAuthStateDir t/state
-    TOTPAuthExpires 360
+    TOTPExpires 360
 
     Require valid-user
 
@@ -34,7 +34,7 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
 
     TOTPAuthTokenDir t/conf
     TOTPAuthStateDir t/state
-    TOTPAuthExpires 360
+    TOTPExpires 360
 
     Require user someoneelse
 </Directory>
