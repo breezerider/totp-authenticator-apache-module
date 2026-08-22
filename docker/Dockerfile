@@ -33,10 +33,10 @@ RUN mkdir -p /etc/totp-auth-tokens /etc/totp-auth-state && \
 COPY --from=build /src/build/mod_authn_totp.so \
      /usr/local/apache2/modules/mod_authn_totp.so
 
-# sample Google-Authenticator-style user config ("ali") bound to the secret
+# sample Google-Authenticator-style user config ("testuser") bound to the secret
 # (base32 secret, unused here; scratch code follows the user format)
-COPY docker/totp/users/ali /etc/totp-auth-tokens/ali
-RUN chown root:www-data /etc/totp-auth-tokens/ali && chmod 640 /etc/totp-auth-tokens/ali
+COPY docker/totp/users/testuser /etc/totp-auth-tokens/testuser
+RUN chown root:www-data /etc/totp-auth-tokens/testuser && chmod 640 /etc/totp-auth-tokens/testuser
 
 # site config: enable module, protect a directory with totp Basic auth
 COPY docker/totp/site.conf /usr/local/apache2/conf/extra/totp-site.conf
