@@ -1,0 +1,514 @@
+[
+  {
+    "verdict": "confirmed",
+    "title": "Lost-update race in check_n_update_file_helper (no file locking) defeats disallow_reuse and rate limiting",
+    "description": "check_n_update_file_helper (lines 451-602) performs a read-modify-rename on per-user state files (<stateDir>/<user>.codes, <user>.logins) with no file locking. Confirmed: zero apr_file_lock/flock/fcntl calls in the entire 1342-line source. Two concurrent Apache children handling same-user requests both read the pre-write state, both append, and the second apr_file_rename (line 593) clobbers the first (last-writer-wins). The first child's entry is lost. With DISALLOW_REUSE configured, a captured valid 6-digit TOTP code can be reused N times within its 30s validity window by sending N concurrent HTTP Basic auth requests, all of which receive AUTH_GRANTED. The same race on <user>.logins defeats check_rate_limit (called at line 1115 before password validation): N concurrent attempts all read the stale .logins file, all pass the res<=rate_limit_count check, all write, last-writer-wins undercounts. Race window is single-digit milliseconds (between mmap read at line 516 and rename at line 593). Same vulnerability class as historical libpam-google-authenticator locking issues (CVE-2014-1847 era). Unauthenticated, requires only the ability to send concurrent HTTP requests for a known username.",
+    "root_cause": "check_n_update_file_helper in mod_authn_totp.c does not hold any advisory/exclusive lock across the read-modify-rename sequence on the per-user state file, allowing concurrent same-user requests to both read stale state and both write, with the last rename clobbering the first's entry.",
+    "intended_behavior": "When DISALLOW_REUSE is set, a valid TOTP code should be accepted exactly once per expiry window; when RATE_LIMIT is set, login attempts exceeding the configured count/seconds window should be denied. Both depend on the state file being updated atomically so concurrent requests see a consistent view.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1062, "scope": "authn_totp_check_password", "description": "Apache calls the authn provider with user and password from decoded Basic auth header. Two concurrent requests for the same user U with captured code C both enter here."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1068, "scope": "authn_totp_check_password", "description": "timestamp = apr_time_now(); Child1 gets T1, Child2 gets T2 (T2 > T1)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1098, "scope": "authn_totp_check_password", "description": "get_user_config(r, user) loads the user TOTP config including disallow_reuse=true."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1133, "scope": "authn_totp_check_password", "description": "totp_code == user_code match — both children match the captured code C."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1134, "scope": "authn_totp_check_password", "description": "mark_code_invalid(r, timestamp, user, totp_config, user_code) called for both children."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 897, "scope": "mark_code_invalid", "description": "Calls check_n_update_file_helper(r, code_filepath, &login_data, sizeof(totp_login_rec), cb_check_code, &cb_data)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 468, "scope": "check_n_update_file_helper", "description": "tmp_filepath = filepath + '.' + timestamp. Child1 → tmp1 (path.codes.T1), Child2 → tmp2 (path.codes.T2). Different names → no APR_FOPEN_EXCL collision."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 490, "scope": "check_n_update_file_helper", "description": "Both children open target <stateDir>/U.codes READ-only. No lock acquired."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 516, "scope": "check_n_update_file_helper", "description": "Both children mmap the SAME pre-write target content. Neither sees the other's not-yet-written entry."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 530, "scope": "check_n_update_file_helper", "description": "Both iterate entries calling cb_check_code. Both compute res=0 (no matching (T,C) in the stale view)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 847, "scope": "cb_check_code", "description": "res increment is gated on disallow_reuse AND code match; both children see res=0 because neither's read contains the other's new entry."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 571, "scope": "check_n_update_file_helper", "description": "Both children append their new entry (T1,C) / (T2,C) to their respective tmp files."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 593, "scope": "check_n_update_file_helper", "description": "Child1 apr_file_rename(tmp1 → U.codes): target=[(T1,C)]. Then Child2 apr_file_rename(tmp2 → U.codes): target=[(T2,C)] — Child1's (T1,C) is lost (last-writer-wins rename)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 907, "scope": "mark_code_invalid", "description": "Both children return (cb_data.res == 0) → both return true."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1147, "scope": "authn_totp_check_password", "description": "Both children return AUTH_GRANTED. Two unauthorized authentications from one captured code."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 451, "scope": "check_n_update_file_helper", "description": "Absence of file locking across the read-modify-rename is the defect: the 80-line window between mmap read (line 516) and rename (line 593) is concurrently raceable, defeating disallow_reuse and rate limiting."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "Module deployed with TOTPAuthTokenDir and TOTPAuthStateDir configured (Apache child process has read+write access to both)."},
+      {"kind": "authentication_level", "description": "Unauthenticated; attacker only needs a known username and a captured valid TOTP code (from shoulder-surf, MITM, log exposure, phishing, or any code-reuse channel)."},
+      {"kind": "environmental_dependency", "description": "Apache prefork/event/worker MPM where two requests for the same user can be handled concurrently (any standard deployment)."}
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated remote attacker who has captured a valid 6-digit TOTP code for a known user (via shoulder-surfing, phishing, network interception, or log exposure). Wants to authenticate as that user. The code is single-use under DISALLOW_REUSE — the race defeats that.",
+      "payloads": [
+        "Authorization: Basic base64(victim:<6-digit-totp-code>)",
+        "Concurrent: N parallel HTTP requests for user 'victim' with the same captured code"
+      ],
+      "instructions": [
+        "Capture a valid 6-digit TOTP code C for user U (shoulder-surf, MITM, phishing, log exposure).",
+        "Send N concurrent HTTP Basic auth requests to the protected endpoint, all with Authorization: Basic base64(U:C).",
+        "Due to the no-lock read-modify-rename in check_n_update_file_helper, all N Apache children read the same stale U.codes (no (T,C) entry), all pass cb_check_code (res=0), all write their entries, and the last rename wins (Child1's (T1,C) is clobbered by Child2's (T2,C)).",
+        "All N requests receive AUTH_GRANTED. N unauthorized authentications from one captured code within its 30s validity window.",
+        "Rate-limit bypass: same race on U.logins allows N concurrent attempts (any password) to all pass check_rate_limit since all read the stale file before any rename commits."
+      ],
+      "expected_result": "All N concurrent requests return HTTP 200 (authenticated) despite DISALLOW_REUSE being configured. The server's U.codes file ends with only one (T2,C) entry due to the lost update; subsequent sequential replays are correctly denied, but the N concurrent grants already happened."
+    },
+    "remediation": {
+      "strategy": "Take an advisory exclusive lock on a per-user lock file (or the target file via a dedicated held fd) before the read at line 490, hold across the read-write-rename, release after apr_file_rename at line 593. The lock fd must be separate from the mmap-closed target fd at line 526. Apply to both .codes and .logins paths (all callers of check_n_update_file_helper).",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "static apr_status_t\ncheck_n_update_file_helper(request_rec *r, const char *filepath,\n                           const void *entry, apr_size_t entry_size,\n                           totp_file_helper_cb cb_check,\n                           totp_file_helper_cb_data *cb_data)\n{\n    apr_status_t status;\n    const char *tmp_filepath, *lock_filepath;\n    apr_file_t *tmp_file, *target_file, *lock_file;\n    apr_finfo_t target_finfo;\n    apr_mmap_t *target_mmap;\n    apr_size_t bytes_written;\n    apr_time_t timestamp = *((apr_time_t *) entry);\n    apr_size_t entry_pos;\n    apr_time_t entry_time;\n    const char *file_data;\n\n    tmp_filepath = apr_psprintf(r->pool, \"%s.%\" APR_TIME_T_FMT, filepath, timestamp);\n\n    /* Take exclusive per-user lock held across the read-modify-rename */\n    lock_filepath = apr_pstrcat(r->pool, filepath, \".lock\", NULL);\n    status = apr_file_open(&lock_file, lock_filepath,\n                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,\n                           APR_UREAD | APR_UWRITE, r->pool);\n    if (APR_SUCCESS != status) {\n        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,\n                      \"totp_update_file_helper: could not open lock file \\\"%s\\\"\", lock_filepath);\n        return status;\n    }\n    status = apr_file_lock(lock_file, APR_FLOCK_EXCLUSIVE);\n    if (APR_SUCCESS != status) {\n        apr_file_close(lock_file);\n        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,\n                      \"totp_update_file_helper: could not lock \\\"%s\\\"\", lock_filepath);\n        return status;\n    }\n\n    /* ... existing read-modify-rename body (lines 470-599) ... */\n\n    /* On every exit path, before return: */\n    apr_file_unlock(lock_file);\n    apr_file_close(lock_file);\n\n    return APR_SUCCESS;\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "high", "reason": "Unauthenticated attack requiring only concurrent HTTP requests against a known username and a captured valid code; race window is single-digit milliseconds, trivially hit with parallel requests under any standard Apache MPM."},
+      "impact": {"score": "high", "reason": "Defeats DISALLOW_REUSE — a captured one-time code becomes reusable N times within its validity window, granting N unauthorized authentications. Same race defeats configured rate limiting, enabling brute force. In TOTP-only mode (the audited use case) there is no second factor to compensate."},
+      "overall_severity": "high"
+    },
+    "confidence": {"score": "high", "reason": "No file locking primitive exists anywhere in the 1342-line source (confirmed by exhaustive grep of the source read in full). The read-modify-rename sequence at lines 490-593 is verifiably non-atomic. Data flow traced step-by-step through both concurrent children. Same vulnerability class as historical libpam-google-authenticator locking issues."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Session token has no enforceable expiry; stolen cookie replayable indefinitely",
+    "description": "authn_totp_check_authn (lines 1196-1294) parses sent_timestamp from the replayed cookie and passes it to verify_totp_code WITHOUT any call to apr_time_now() and WITHOUT any comparison of sent_timestamp against current time or conf->expires. The TOTPAuthExpires directive only flows into cb_verify_code (line 922) as (pNew->timestamp - pOld->timestamp) <= timedelta, where pNew->timestamp is the attacker-supplied sent_timestamp, not wall-clock time. The legitimate login at time T writes (T, user_code) to U.codes via mark_code_invalid (line 1134, timestamp=apr_time_now() at line 1068). An attacker replaying the stolen cookie sends sent_timestamp=T: cb_verify_code sees (T-T=0) <= timedelta → entry kept, res++ → returns true → OK granted indefinitely. cb_verify_code for new entry returns false (line 932), so no new entry is appended and the original (T,code) persists through every replay. The entry is only evicted if the legitimate user does a fresh Path A login (which uses a newer apr_time_now() in cb_check_code at line 845); as long as the attacker uses Path B exclusively and the legitimate user has no reason to re-authenticate, the takeover is effectively permanent. mod_session's SessionMaxAge only expires the cookie client-side; the token value itself has no server-side expiry.",
+    "root_cause": "authn_totp_check_authn in mod_authn_totp.c never calls apr_time_now() and never compares the cookie-supplied sent_timestamp against current time or conf->expires, allowing verify_totp_code to use the attacker-controlled timestamp as the eviction reference so the original (T, code) entry is retained forever.",
+    "intended_behavior": "A session token issued at time T should be valid only for a bounded window (TOTPAuthExpires, default 3600s) counted from wall-clock time. After that window, replaying the same cookie should be rejected with DECLINED, forcing re-authentication.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1196, "scope": "authn_totp_check_authn", "description": "Apache calls the check_authn hook with a request bearing a stolen session cookie from a legitimate login at time T."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1221, "scope": "authn_totp_check_authn", "description": "get_session_auth(r, &sent_user, &sent_password, &sent_token) reads the three values from the replayed cookie: sent_user=U, sent_password=C, sent_token=base64(T).base64(hmac(secret,C||T))."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1225, "scope": "authn_totp_check_authn", "description": "parse_authn_token parses sent_timestamp = T (from the cookie) and sent_hash = hmac."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1267, "scope": "authn_totp_check_authn", "description": "sent_totp_code = atoi64(sent_password) = C."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1270, "scope": "authn_totp_check_authn", "description": "hash = generate_token_hash(r->pool, sent_timestamp, sent_totp_code, totp_config) — recomputes HMAC-SHA1(secret, C||T) using the cookie-supplied T."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1274, "scope": "authn_totp_check_authn", "description": "memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE) matches (cookie is intact; HMAC is a pure function of secret+code+timestamp, all from the cookie)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1275, "scope": "authn_totp_check_authn", "description": "verify_totp_code(r, sent_timestamp, sent_user, totp_config, sent_totp_code) is called with sent_timestamp=T (from cookie), NOT apr_time_now(). No freshness check exists anywhere in lines 1196-1294."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 972, "scope": "verify_totp_code", "description": "login_data.timestamp = timestamp = sent_timestamp = T."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 975, "scope": "verify_totp_code", "description": "check_n_update_file_helper(r, code_filepath, &login_data, sizeof(totp_login_rec), cb_verify_code, &cb_data) — entry uses T."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 463, "scope": "check_n_update_file_helper", "description": "timestamp = *((apr_time_t *)entry) = T. Line 534: if (timestamp >= entry_time) → T >= T → true for the original (T, code) entry."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 922, "scope": "cb_verify_code", "description": "(pNew->timestamp - pOld->timestamp) <= apr_time_from_sec(data->exp) → (T - T = 0) <= 3600s → true → entry kept."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 924, "scope": "cb_verify_code", "description": "pOld->timestamp == pNew->timestamp && pOld->totp_code == pNew->totp_code → res++ (res=1)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 932, "scope": "cb_verify_code", "description": "For new entry (old==NULL): returns false → line 571 check returns false → no new entry appended. Original (T, code) survives every replay."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 985, "scope": "verify_totp_code", "description": "return (cb_data.res == 1) → true."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1275, "scope": "authn_totp_check_authn", "description": "verify_totp_code returns true."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1279, "scope": "authn_totp_check_authn", "description": "return OK — access granted. No apr_time_now() call exists anywhere in lines 1196-1294 and no comparison of sent_timestamp against current time. The stolen time-T cookie is replayable indefinitely."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "mod_session (mod_session_cookie) loaded and configured so session cookies are issued at Path A login."},
+      {"kind": "authentication_level", "description": "Attacker has previously stolen a valid session cookie from a legitimate login (via XSS, shared computer, MITM without TLS, proxy log, backup, browser extension, container log scrape)."},
+      {"kind": "data_state", "description": "The legitimate user has not performed a fresh Path A login since the theft (which would evict the original (T, code) entry via cb_check_code). As long as the attacker uses Path B exclusively, the entry persists."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker who has captured a victim's session cookie (obtained via XSS, shared computer, network interception, storage exposure). Wants persistent access to the victim's account without re-acquiring a fresh TOTP code.",
+      "payloads": [
+        "Cookie: session=<stolen-session-cookie-value-from-time-T>",
+        "The cookie contains realm-<AuthName>-user=victim, realm-<AuthName>-pw=<6-digit-code>, realm-<AuthName>-totp-token=base64(T).base64(hmac(secret,code||T))"
+      ],
+      "instructions": [
+        "Victim legitimately logs in via Basic auth at time T. The module calls mark_code_invalid which writes (T, user_code) to <stateDir>/victim.codes and generate_authn_token stores base64(T).base64(hmac) in the session cookie.",
+        "Attacker steals the cookie (XSS, shared machine, MITM-no-TLS, proxy log, backup, browser extension).",
+        "At any later time R (days/weeks/months), attacker sends requests to the protected endpoint with the unchanged cookie.",
+        "authn_totp_check_authn parses sent_timestamp=T from the cookie, recomputes HMAC with the real secret and the cookie-supplied code+T → memcmp matches.",
+        "verify_totp_code with sent_timestamp=T finds the original (T, code) entry in victim.codes, retards it relative to T (not wall-clock), returns true.",
+        "The check_authn hook returns OK. Access granted at time R with a stolen time-T cookie.",
+        "The attacker can repeat indefinitely; cb_verify_code returns false for new entries (line 932), so no new entry is ever written and the original (T, code) is retained through every replay. The takeover persists until/unless the legitimate user does a fresh Path A login."
+      ],
+      "expected_result": "Every request with the stolen cookie returns HTTP 200 (authenticated) at arbitrary time R after the original login time T, with no server-side expiry enforcement. The TOTPAuthExpires directive is effectively decorative for the session-token path because eviction in cb_verify_code is relative to the attacker-controlled sent_timestamp, not wall-clock time."
+    },
+    "remediation": {
+      "strategy": "Add an explicit freshness check in authn_totp_check_authn before verify_totp_code that compares (apr_time_now() - sent_timestamp) against conf->expires and returns DECLINED if stale. Additionally, change verify_totp_code to accept a separate current_timestamp parameter (passed as apr_time_now() from the caller) and use it — not sent_timestamp — as the eviction reference inside cb_verify_code and the retention logic in check_n_update_file_helper.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// In authn_totp_check_authn, before the verify_totp_code call (line 1275):\napr_time_t now = apr_time_now();\nif ((now - sent_timestamp) > apr_time_from_sec(conf->expires)) {\n    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,\n                  \"authn_totp_check_authn: token expired (now=%\" APR_TIME_T_FMT\n                  \", sent=%\" APR_TIME_T_FMT \", max=%ld)\",\n                  now, sent_timestamp, conf->expires);\n    return DECLINED;\n}\n// Then call verify_totp_code with now as an additional parameter:\nif (verify_totp_code(r, now, sent_timestamp, sent_user, totp_config, sent_totp_code)) { ... }\n// In cb_verify_code, use the now-parameter (not sent_timestamp) for the retention delta:\n// (now - pOld->timestamp) <= timedelta [evict stale entries on wall-clock]"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "high", "reason": "Requires a previously stolen cookie, which is a common attack vector (XSS, shared computers, network interception). Once stolen, replay requires only sending the cookie unchanged — no further attacker capability needed."},
+      "impact": {"score": "high", "reason": "Single cookie theft grants effectively permanent account takeover in TOTP-only mode. The token has no server-side expiry; the original (T, code) entry in U.codes is never evicted while the attacker uses Path B. The legitimate user has no reason to re-authenticate (they think their session is valid), so the takeover persists indefinitely in practice."},
+      "overall_severity": "high"
+    },
+    "confidence": {"score": "high", "reason": "Independently verified by adversarial validator: no apr_time_now() call exists anywhere in authn_totp_check_authn (lines 1196-1294); only apr_time_now() in the entire file is line 1068 inside authn_totp_check_password. Grep confirms absence of freshness/expiry check. cb_verify_code line 922 uses pNew->timestamp (attacker-supplied) for the retention delta. Data flow traced end-to-end through the validator."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "No default rate limiting — 6-digit TOTP code brute-forceable in TOTP-only mode",
+    "description": "read_user_config (line 280) memsets the user_config struct to zero, so rate_limit_count and rate_limit_seconds default to 0. The RATE_LIMIT directive is only parsed if the per-user config file contains a \" RATE_LIMIT <count> <seconds>\" line (lines 306-330) — there is no server-level Apache directive to set a default. check_rate_limit (line 1030) returns true immediately when rate_limit_count == 0 (no-op). The call site at line 1115 runs before password validation, so an attacker sending wrong passwords would be throttled IF rate limiting were on, but with it off (default) there is zero throttle. The 1,000,000-value 6-digit code space with default window_size=0 (exactly 1 valid code per 30s step) is the entire authentication factor in TOTP-only mode. At ~1000 req/s achievable with parallel HTTP, 30,000 guesses per 30s window gives ~3% success/window; over 1 hour (120 windows), ~97% success probability. No lockout, no throttle, no account freeze. Mitigating layers (mod_evasive, fail2ban, WAF) are NOT bundled, NOT required, NOT mentioned in the README deployment example (lines 39-57 shows TOTP-only with no rate limiting). The unsafe default is hardcoded in the module via memset with no global override mechanism.",
+    "root_cause": "read_user_config in mod_authn_totp.c zeroes rate_limit_count via memset at line 280 with no server-level directive to override the default, and check_rate_limit at line 1030 returns true when rate_limit_count == 0, providing no application-layer throttle against brute force of the 6-digit code space.",
+    "intended_behavior": "When deployed as the sole authentication mechanism (TOTP-only), the module should enforce a default rate limit sufficient to make brute force impractical against the small (1,000,000) 6-digit code space. The small space is acceptable in 2FA mode because the password is the primary large search space; in TOTP-only mode that compensation is absent.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1062, "scope": "authn_totp_check_password", "description": "Apache calls the authn provider with attacker-supplied user and password from the Basic auth header."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1098, "scope": "authn_totp_check_password", "description": "get_user_config(r, user) reads the user file. If no RATE_LIMIT line is present (default), rate_limit_count=0 and rate_limit_seconds=0 from the memset at line 280."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 280, "scope": "read_user_config", "description": "memset(user_config, 0, sizeof(*user_config)) zeroes rate_limit_count and rate_limit_seconds. There is no server-level Apache directive (lines 200-214 define only TOTPAuthTokenDir, TOTPAuthStateDir, TOTPExpires, no rate-limit equivalent) to override this default."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1115, "scope": "authn_totp_check_password", "description": "check_rate_limit(r, timestamp, user, totp_config) called before password validation at line 1124."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1030, "scope": "check_rate_limit", "description": "if (totp_config->rate_limit_count == 0) return true; — no-op when unset. No file I/O, no throttle."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1124, "scope": "authn_totp_check_password", "description": "Password validation proceeds with no rate limit. Each failed attempt is cheap: one config file read + one TOTP code generation + one integer compare → AUTH_DENIED."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 434, "scope": "generate_totp_code", "description": "totp_code %= 1000000 → 1,000,000 possible values. With default window_size=0 (memset line 280, only set if user file has WINDOW_SIZE), exactly 1 valid code per 30-second TOTP step."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1189, "scope": "authn_totp_check_password", "description": "return AUTH_DENIED for each wrong guess, but with no throttle an attacker can submit guesses as fast as Apache will accept them. The 1M code space is exhaustible in ~1 hour at moderate request rates."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "Module deployed as TOTP-only (AuthBasicProvider totp) without RATE_LIMIT configured in per-user files and without external rate limiting (mod_evasive, fail2ban, WAF) layered on top. This is the default per the README deployment example (lines 39-57)."},
+      {"kind": "authentication_level", "description": "Unauthenticated attacker requires only knowledge of a username (often discoverable via email format, LDAP, or directory enumeration)."}
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated remote attacker who knows a target username and wants to authenticate as that user without a valid TOTP code. Deploys parallel HTTP Basic auth requests with random 6-digit guesses.",
+      "payloads": [
+        "Authorization: Basic base64(victim:<6-random-digits>)",
+        "Parallel brute force loop sending thousands of guesses per second across concurrent connections"
+      ],
+      "instructions": [
+        "Identify target username U (email format, LDAP enumeration, common usernames).",
+        "Deploy parallel HTTP clients (e.g., curl loops, Go/Python scripts with goroutines/threads).",
+        "Send random 6-digit guesses for user U continuously. At ~1000 req/s (achievable with parallel connections, Apache prefork), 30,000 guesses land in a 30s TOTP window → ~3% success per window.",
+        "Over 1 hour (120 windows), cumulative success probability approaches 97%. No lockout, no throttle, no account freeze at the application layer.",
+        "Each request: one file read + HMAC + integer compare → milliseconds of server CPU. Server-side cost is minimal; client-side parallelism is the only practical limit."
+      ],
+      "expected_result": "Successful authentication as victim after an average of approximately one hour of sustained brute force with default config. The server does not throttle, lock out, or freeze the account."
+    },
+    "remediation": {
+      "strategy": "Enforce a server-wide default rate limit (new Apache directive, e.g., TOTPAuthRateLimitDefault 5 300) applied when the per-user config has no RATE_LIMIT. Or refuse to authenticate (fail-closed) if no rate limit is configured when the module is the sole auth provider. At minimum, document prominently in the README that TOTP-only deployments MUST set RATE_LIMIT in every user file and should layer mod_evasive or equivalent.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// Add a server-level default rate limit directive:\nAP_INIT_TAKE2(\"TOTPAuthRateLimitDefault\", set_totp_rate_limit_default,\n              NULL, OR_AUTHCFG,\n              \"Default per-user rate limit (count seconds) when not set in user config\"),\n\n// In totp_auth_config_rec (line 171), add fields:\n//   unsigned int default_rate_limit_count;\n//   apr_time_t   default_rate_limit_seconds;\n\n// In check_rate_limit (line 1019), replace the early return at line 1030:\nif (totp_config->rate_limit_count == 0) {\n    if (conf->default_rate_limit_count == 0) return true; // admin explicitly disabled default\n    totp_config->rate_limit_count = conf->default_rate_limit_count;\n    totp_config->rate_limit_seconds = conf->default_rate_limit_seconds;\n}\n// then proceed with the existing logic"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "high", "reason": "Unauthenticated, requires only a known username and the ability to send parallel HTTP requests. Default config per the README has no rate limiting. Mitigating external layers (mod_evasive, fail2ban) are not bundled or required."},
+      "impact": {"score": "high", "reason": "Full account takeover in TOTP-only mode. The 6-digit code is the entire authentication factor; guessing one valid code grants access for the 30s window (and longer via session token — see Finding 2)."},
+      "overall_severity": "high"
+    },
+    "confidence": {"score": "high", "reason": "memset at line 280 verified; rate_limit_count==0 short-circuit at line 1030 verified; absence of any server-level rate limit directive in authn_totp_cmds (lines 200-214) verified; README deployment config (lines 39-57) confirmed to omit RATE_LIMIT. The module ships an unsafe default for its primary audited use case."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Scratch codes never permanently consumed; reusable after expiry window or immediately if disallow_reuse is off",
+    "description": "On successful scratch-code use, mark_code_invalid (line 1164) writes (apr_time_now(), scratch_code) to U.codes and returns cb_data.res==0 (line 907). No code path exists that removes the scratch code from the user's config file or from the in-memory scratch_codes[] array. read_user_config only reads (lines 255-382); no function writes back to the user config. With disallow_reuse off (default, memset line 280), cb_check_code (line 847) never increments res because the guard checks data->conf->disallow_reuse — the scratch code is accepted every single request. With disallow_reuse on, the (T, scratch_code) entry in U.codes is evicted after TOTPAuthExpires (default 3600s): the next mark_code_invalid call with timestamp > T+3600 drops it (line 851 returns false when delta exceeds timedelta). After eviction the same scratch code works again. Scratch codes are designed as one-time emergency recovery codes; in TOTP-only mode they may be the only recovery mechanism. libpam-google-authenticator permanently consumes scratch codes by rewriting ~/.google_authenticator; this module does neither.",
+    "root_cause": "mark_code_invalid in mod_authn_totp.c only writes a transient (timestamp, totp_code) entry to the .codes state file without ever removing the scratch code from the user config file or the in-memory scratch_codes[] array, so the scratch code remains reusable indefinitely with disallow_reuse off, or after the TOTPAuthExpires window with disallow_reuse on.",
+    "intended_behavior": "Scratch codes are one-time emergency recovery codes. Once used, they should be permanently consumed so they cannot be reused by anyone who captured them.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1062, "scope": "authn_totp_check_password", "description": "Apache calls authn provider with user and an 8-digit scratch code in the password field."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1157, "scope": "authn_totp_check_password", "description": "Loop over totp_config->scratch_codes[] (populated read-only in read_user_config lines 360-376)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1163, "scope": "authn_totp_check_password", "description": "totp_config->scratch_codes[i] == user_code match."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1164, "scope": "authn_totp_check_password", "description": "mark_code_invalid(r, timestamp, user, totp_config, user_code) — only writes (apr_time_now(), user_code) to U.codes."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 897, "scope": "mark_code_invalid", "description": "Calls check_n_update_file_helper with cb_check_code callback."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 847, "scope": "cb_check_code", "description": "res increment is gated on data->conf->disallow_reuse. With default (off), res stays 0. Line 907: return (cb_data.res == 0) → true → AUTH_GRANTED every request. scratch_codes[] and the config file are untouched."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 851, "scope": "cb_check_code", "description": "With disallow_reuse on, the (T, scratch_code) entry is kept (res incremented) while (pNew->timestamp - pOld->timestamp) <= timedelta. After delta > timedelta (TOTPAuthExpires default 3600s), the entry is dropped on the next mark_code_invalid call."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1164, "scope": "authn_totp_check_password", "description": "mark_code_invalid does not touch scratch_codes[] or the user config file. No path anywhere in the source rewrites the user config (read_user_config only opens for reading via ap_pcfg_openfile line 270). The scratch code is never permanently consumed."}
+    ],
+    "conditions": [
+      {"kind": "authentication_level", "description": "Attacker has captured an 8-digit scratch code (via leaked config file, shoulder-surfing, log exposure, phishing)."},
+      {"kind": "system_configuration", "description": "Module deployed with the user having at least one scratch code in their config file. Default disallow_reuse=false (memset) makes reuse immediate; with disallow_reuse=true, reuse works after TOTPAuthExpires (default 3600s ≈ 1 hour)."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker who has captured a one-time emergency scratch code for a victim. Wants persistent unauthorized access. The code is supposed to be single-use but the module never permanently consumes it.",
+      "payloads": [
+        "Authorization: Basic base64(victim:<8-digit-scratch-code>)",
+        "Repeat the same request indefinitely (disallow_reuse off) or after TOTPAuthExpires+1 second (disallow_reuse on)"
+      ],
+      "instructions": [
+        "Capture a victim's 8-digit scratch code (leaked config, shoulder-surf, log exposure, phishing).",
+        "disallow_reuse OFF (default): send the same scratch code in repeated Basic auth requests — every one returns AUTH_GRANTED because cb_check_code never increments res.",
+        "disallow_reuse ON: send the scratch code once (victim or attacker uses it at time T). Wait TOTPAuthExpires + 1 second. Send the same scratch code again — the (T, scratch) entry has been evicted from U.codes, so mark_code_invalid sees no match and returns true → AUTH_GRANTED. Repeat indefinitely."
+      ],
+      "expected_result": "Endless reuse of a single scratch code that was supposed to be consumed after one use. With disallow_reuse off, immediate unlimited reuse; with disallow_reuse on, reuse after a 1-hour wait per cycle."
+    },
+    "remediation": {
+      "strategy": "On successful scratch-code use, rewrite the user config file to remove the consumed scratch code (preserving the secret and other codes), or maintain a separate permanent consumed-scratch state file that is never evicted and is checked alongside the .codes file.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// After mark_code_invalid succeeds for a scratch code (line 1164), consume it permanently:\nif (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {\n    if (!consume_scratch_code(r, user, user_code)) {\n        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,\n                      \"failed to permanently consume scratch code for user \\\"%s\\\"\", user);\n        // Continue anyway — the login already succeeded; consumption is best-effort\n    }\n    ...\n}\n\n// New helper: append to <stateDir>/<user>.scratch (permanent, never evicted):\nstatic bool consume_scratch_code(request_rec *r, const char *user, unsigned int code) {\n    totp_auth_config_rec *conf = ap_get_module_config(r->per_dir_config, &authn_totp_module);\n    char *scratch_filepath = apr_psprintf(r->pool, \"%s/%s.scratch\", conf->stateDir, user);\n    apr_file_t *f; apr_size_t n = sizeof(unsigned int);\n    apr_status_t st = apr_file_open(&f, scratch_filepath,\n        APR_FOPEN_APPEND|APR_FOPEN_CREATE|APR_FOPEN_WRITE, APR_UREAD|APR_UWRITE, r->pool);\n    if (st != APR_SUCCESS) return false;\n    st = apr_file_write(f, &code, &n);\n    apr_file_close(f);\n    return (st == APR_SUCCESS && n == sizeof(unsigned int));\n}\n\n// In authn_totp_check_password scratch loop (line 1157), before accepting a scratch code, check:\nif (is_scratch_consumed(r, user, user_code)) return AUTH_DENIED;\n// where is_scratch_consumed scans <user>.scratch for a matching code."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Requires capturing a scratch code (not unauthenticated; requires either config access, social engineering, or log exposure). With disallow_reuse off, immediate unlimited reuse; with disallow_reuse on, requires waiting ~1 hour between reuses — still practical for an attacker who has compromised the code long-term."},
+      "impact": {"score": "high", "reason": "Permanent scratch-code reuse breaks the one-time recovery-code security model. Scratch codes are the emergency recovery path in TOTP-only mode; reusability means a single compromise of a scratch code grants persistent unauthorized access."},
+      "overall_severity": "high"
+    },
+    "confidence": {"score": "high", "reason": "Traced the entire scratch-code path: lines 1156-1183 (loop), line 1164 (mark_code_invalid), lines 868-908 (mark_code_invalid internals), lines 836-856 (cb_check_code reuse gating), line 280 (default disallow_reuse=false), line 845 (eviction delta). No write-back path to the user config file exists anywhere in the source (read_user_config line 270 opens for read via ap_pcfg_openfile; no apr_file_open with WRITE on the user config anywhere)."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "TOTP shared secrets leaked to error logs via unconditional DEBUG_TOTP_AUTH define",
+    "description": "Line 55 #define DEBUG_TOTP_AUTH is unconditional — no build flag, no #ifdef guard at define site, always compiled in. The #ifdef DEBUG_TOTP_AUTH blocks at lines 1104-1112 (authn_totp_check_password) and 1256-1264 (authn_totp_check_authn) log totp_config->shared_key (the permanent TOTP secret) as colon-separated hex via apr_pencode_base16_binary at APLOG_DEBUG. Makefile line 6 does not pass -DDEBUG_TOTP_AUTH because the source already defines it; the operator cannot build without it unless they edit the source. README line 80 (troubleshooting prose) and line 83 (the 'LogLevel authn_totp_module:debug' directive in the code block) explicitly instruct operators to enable debug-level logging — the only step needed is the LogLevel directive, and the README actively encourages it for troubleshooting. The leak requires debug LogLevel (operator action) but once enabled every authentication request logs every user's permanent shared secret. Additional non-gated credential leaks always compile in regardless of DEBUG_TOTP_AUTH: lines 657-660 (session token + TOTP code), 822-825 (session user + raw code + token), 1128-1131 (expected+input TOTP codes), 1159-1161 (scratch codes), 1185-1187 (denied raw code). The TOTP shared secret does not rotate, so a single log window during debug = permanent account takeover for every user who authenticated in that window.",
+    "root_cause": "mod_authn_totp.c at line 55 unconditionally #defines DEBUG_TOTP_AUTH with no build-time opt-out, and the resulting #ifdef blocks at lines 1104-1112 and 1256-1264 log the permanent TOTP shared secret in hex to Apache error logs at APLOG_DEBUG, a level the README actively instructs operators to enable for troubleshooting.",
+    "intended_behavior": "Debug logging is intended to help operators troubleshoot authentication failures. It should never expose the permanent TOTP shared secret (the entire authentication factor in TOTP-only mode) or any reusable credentials. Secrets and codes should be redacted from logs at all levels.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 55, "scope": "mod_authn_totp.c", "description": "#define DEBUG_TOTP_AUTH — unconditional compile-time define. No #ifdef guard, no build flag. Every build includes it."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1104, "scope": "authn_totp_check_password", "description": "#ifdef DEBUG_TOTP_AUTH block (always compiled in given line 55)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1105, "scope": "authn_totp_check_password", "description": "tmp = apr_pencode_base16_binary(r->pool, totp_config->shared_key, totp_config->shared_key_len, APR_ENCODE_COLON, NULL) — encodes the permanent TOTP secret as colon-separated hex."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1109, "scope": "authn_totp_check_password", "description": "ap_log_rerror(..., APLOG_DEBUG, ..., \\\"secret key is \\\\\\\"%s\\\\\\\", secret length: %ld\\\", tmp, totp_config->shared_key_len) — logs the secret at DEBUG level."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1256, "scope": "authn_totp_check_authn", "description": "Identical #ifdef DEBUG_TOTP_AUTH block repeats the same secret leak on the session-token re-auth path."},
+      {"kind": "propagation", "file": "Makefile", "line": 6, "scope": "Makefile", "description": "$(APXS) -I./include -c $^ — no -DDEBUG_TOTP_AUTH flag passed (because the source already defines it). The define cannot be compiled out without editing the source."},
+      {"kind": "propagation", "file": "README.md", "line": 80, "scope": "README.md", "description": "'To get verbose logs comile with DEBUG_TOTP_AUTH add this to your site configuration: LogLevel authn_totp_module:debug' — README encourages enabling the LogLevel that triggers the leak. Mentions \"compile with DEBUG_TOTP_AUTH\" but it's already compiled in, so the only step needed is the LogLevel directive."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1109, "scope": "authn_totp_check_password", "description": "The TOTP shared secret (the entire authentication factor in TOTP-only mode) is written to the Apache error log in plaintext hex. Anyone with read access to the error log obtains a non-rotating credential that grants valid TOTP codes forever."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "Operator sets 'LogLevel authn_totp_module:debug' (explicitly encouraged by README line 80/83 for troubleshooting). Default Apache LogLevel (warn/error) does not emit APLOG_DEBUG, so the leak requires this operator action."},
+      {"kind": "environmental_dependency", "description": "Attacker has read access to the Apache error log: operator with debug logging enabled, adm group members, log aggregator pipelines (Fluentd/Filebeat), SIEM ingestion, containerized Apache stdout/stderr, backups, monitoring alerts."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker with read access to Apache error logs (operator, log aggregator, SIEM, container scraper, backup system) wants to take over user accounts. With debug LogLevel enabled (README encourages it for troubleshooting), every auth request logs the permanent TOTP secret in hex.",
+      "payloads": [
+        "Read /var/log/apache2/error.log and extract lines matching: secret key is \"([0-9A-Fa-f:]+)\",",
+        "Decode the colon-hex secret: echo $hex | tr -d ':' | xxd -r -p",
+        "Convert the decoded secret to base32 and import into a TOTP app (oathtool --totp -d 6 -b $base32_secret)"
+      ],
+      "instructions": [
+        "Operator hits an auth issue, follows README lines 80-83 and adds 'LogLevel authn_totp_module:debug' to the Apache config.",
+        "Every authentication request now logs the user's TOTP shared secret in hex to the Apache error log.",
+        "Attacker with log read access extracts the hex secret from a log line like: [debug] ... secret key is \"AA:BB:CC:DD:...\", secret length: 20",
+        "Decode the hex secret to bytes, convert to base32, import into Google Authenticator or oathtool.",
+        "Generate valid 6-digit TOTP codes forever — the secret does not rotate. Single log exposure = permanent account takeover for every user who authenticated in the debug window."
+      ],
+      "expected_result": "Attacker gains the ability to generate valid TOTP codes for every user whose authentication was logged during the debug-logging window. The capability is permanent (the secret doesn't rotate) and silent (the attacker never needs to log in themselves; they can generate codes on demand)."
+    },
+    "remediation": {
+      "strategy": "Remove #define DEBUG_TOTP_AUTH from line 55. Delete the secret-logging blocks (lines 1104-1112, 1256-1264) — never log the raw shared key at any level. Remove/redact all credential values from the non-gated debug log lines (657-660, 822-825, 1128-1131, 1159-1161, 1185-1187). If secret logging is genuinely needed for debugging, gate behind a runtime directive (e.g., TOTPDebugSecret on, default off, with a startup warning). Update README to remove the instruction to enable debug-level logging or add a prominent warning about secret exposure.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// Remove line 55 entirely:\n// #define DEBUG_TOTP_AUTH  ← DELETE\n\n// Remove lines 1104-1112 and 1256-1264 (the #ifdef DEBUG_TOTP_AUTH secret-logging blocks).\n\n// Redact all credential values in remaining debug log lines. Examples:\n// Line 659: token = base64(hmac) — DO NOT log the token; log only \"token issued\" or \"token verified\"\n// Line 823: change to log only the username, redact pw and token:\n//   ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,\n//                 \"get_session_auth: user=\\\"%s\\\" (pw and token redacted)\",\n//                 user ? *user : \"<null>\");\n// Lines 1128-1131: DO NOT print totp_code or user_code; log only \"code mismatch\" / \"code match\"\n// Lines 1159-1161: DO NOT print scratch codes; log only \"scratch match\" / \"scratch mismatch\"\n// Lines 1185-1187: DO NOT print the password; log \"access denied for user \\\"%s\\\"\" without the password"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Requires operator action (enabling debug LogLevel). README actively encourages this for troubleshooting. Operators often enable debug logging during incident response and forget to revert. The leaked value (shared secret) is the permanent authentication factor — no rotation, so leak = permanent account takeover. Not LOW because the README encourages enabling it and the impact is catastrophic; not HIGH because it requires explicit operator action to trigger the leak at runtime."},
+      "impact": {"score": "high", "reason": "Permanent, silent, total account takeover for every user whose secret appears in the logs. The TOTP shared secret does not rotate; an attacker with the secret generates valid codes indefinitely. In TOTP-only mode the secret is the entire authentication factor."},
+      "overall_severity": "medium"
+    },
+    "confidence": {"score": "high", "reason": "Line 55 verified unconditional (no #ifdef guard at define site). Blocks at 1104-1112 and 1256-1264 verified to log shared_key via apr_pencode_base16_binary at APLOG_DEBUG. Makefile line 6 verified to pass no -DDEBUG_TOTP_AUTH. README lines 80-83 verified to instruct enabling LogLevel authn_totp_module:debug. Additional credential-leaking lines (657-660, 822-825, 1128-1131, 1159-1161, 1185-1187) verified to be always compiled in (not gated by the define)."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Raw TOTP code stored in session cookie; encryption is undocumented and unset by default",
+    "description": "set_session_auth (line 769) stores three values in the session via ap_session_set_fn: username (line 776-778), the raw 6-digit TOTP code under MOD_SESSION_PW (line 779-781), and the base64 HMAC token (line 782-783). Call sites pass the raw code as the password parameter: line 1139 (apr_psprintf %6.6u for TOTP), line 1169 (%8.8u for scratch). mod_session_cookie (referenced in README line 10 as the default session backend) does NOT encrypt session data unless SessionCryptoKey is configured. The README deployment config (lines 39-57) shows TOTP-only with no SessionCryptoKey and no mod_session_crypto. Path B design requires the raw code (generate_token_hash at line 1270 needs sent_totp_code from sent_password at line 1267), so storing it is intrinsic to the current client-side-state design — but the design choice (full client-side state, no server-side session record) and the undocumented encryption requirement are the defects. Cookie theft (XSS, browser extension, shared computer, MITM without TLS, proxy logging, backup) reveals both the bearer token (replayable via Path B for the expiry window — see Finding 2 for indefinite replay) and the raw TOTP code (reusable via Path A directly for the remaining 30s validity window; with disallow_reuse off — default — usable within the time window regardless).",
+    "root_cause": "set_session_auth in mod_authn_totp.c at lines 779-781 stores the raw TOTP code in the session under MOD_SESSION_PW and the module's README deployment example does not document or enforce mod_session_crypto with SessionCryptoKey, so default deployments store a credential in a potentially-unencrypted cookie.",
+    "intended_behavior": "Session cookies may contain a bearer token sufficient for session re-authentication within a bounded expiry window. Storing the raw TOTP code (a reusable credential) in the cookie amplifies the impact of cookie theft beyond session hijack to include direct Path A replay.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1140, "scope": "authn_totp_check_password", "description": "After successful TOTP match, set_session_auth(r, user, tmp, token) is called where tmp = apr_psprintf(r->pool, \"%6.6u\", user_code) is the raw 6-digit TOTP code as a string."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 769, "scope": "set_session_auth", "description": "Function entry."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 776, "scope": "set_session_auth", "description": "ap_session_set_fn stores username under realm-<AuthName>-user."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 779, "scope": "set_session_auth", "description": "ap_session_set_fn stores the raw 6-digit TOTP code under realm-<AuthName>-pw (MOD_SESSION_PW). The value is the actual user_code formatted as a string (tmp at line 1139)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 782, "scope": "set_session_auth", "description": "ap_session_set_fn stores the base64 HMAC token under realm-<AuthName>-totp-token."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1267, "scope": "authn_totp_check_authn", "description": "On Path B, sent_totp_code = apr_atoi64(sent_password) recovers the raw code from the session for HMAC recompute. The design needs the code client-side, so storing it is intrinsic — but the cookie's confidentiality depends entirely on mod_session encryption that the module does not document or enforce."},
+      {"kind": "propagation", "file": "README.md", "line": 10, "scope": "README.md", "description": "References mod_session_cookie as the session backend. mod_session_cookie does NOT encrypt session data unless SessionCryptoKey is configured."},
+      {"kind": "propagation", "file": "README.md", "line": 39, "scope": "README.md", "description": "Deployment config example for TOTP-only shows AuthBasicProvider totp + Require valid-user + three TOTP directives. No SessionCryptoKey, no mod_session_crypto, no encryption guidance."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 781, "scope": "set_session_auth", "description": "The raw TOTP code is written to the session. If mod_session_cookie is configured without SessionCryptoKey (default per README), the cookie contains the code in plaintext/base64. Cookie theft (XSS, shared computer, MITM, proxy log, backup) reveals the code, enabling direct Path A replay for the remaining 30s validity window even with disallow_reuse (the code was fresh at cookie creation; if stolen within the same 30s step before mark_code_invalid is called, Path A still accepts it)."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "mod_session_cookie configured without SessionCryptoKey (default per README; no encryption). Cookie theft via XSS, shared computer, MITM without TLS, proxy logging, backup, browser extension, or container log scrape."},
+      {"kind": "authentication_level", "description": "Attacker has gained access to the victim's session cookie (not unauthenticated — requires some access vector)."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker who has stolen the victim's session cookie (via XSS, shared computer, network interception, browser extension). Wants to authenticate as the victim via both Path B (replay cookie) and Path A (direct Basic auth with the leaked raw code).",
+      "payloads": [
+        "Stolen session cookie value: <base64-encoded session data containing realm-<AuthName>-user, realm-<AuthName>-pw=<raw-6-digit-code>, realm-<AuthName>-totp-token>",
+        "Extract pw field from the decoded cookie, then: curl -u \"victim:<raw-code>\" https://target.example.com/protected/ (Path A replay within 30s window)"
+      ],
+      "instructions": [
+        "Attacker steals the victim's session cookie via an enabled vector (XSS, shared computer, MITM without TLS, proxy log, backup, browser extension).",
+        "If mod_session_cookie is unencrypted (default per README), the cookie value decodes to reveal realm-<AuthName>-pw=<raw TOTP code> directly.",
+        "Attacker uses the full session cookie for Path B replay (indefinite, see Finding 2).",
+        "Additionally, attacker uses the extracted raw code directly via Path A: curl -u victim:<raw-code>. Within the TOTP code's 30s validity window (or anytime with disallow_reuse off — default), the request returns AUTH_GRANTED — no session cookie forgery needed."
+      ],
+      "expected_result": "Two distinct attack paths from a single cookie theft: Path B replay (session hijack, potentially indefinite per Finding 2) and Path A replay (direct Basic auth with the leaked code, usable within its 30s validity window or longer with disallow_reuse off). The module stores the raw code in the cookie without requiring or documenting encryption."
+    },
+    "remediation": {
+      "strategy": "Document that mod_session_crypto with SessionCryptoKey is mandatory for TOTP-only deployments. Better: redesign to store only an opaque server-side session ID in the cookie, with the server keeping a record of (session_id, user, issued_token, expiry). Path B looks up the server-side record and validates against the stored issued token, never exposing the raw code client-side.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// Documentation-only fix (no code change needed for current design, but README must be updated):\n// Add to README.md deployment section:\n//   IMPORTANT: mod_session_crypto with SessionCryptoKey is REQUIRED for TOTP-only deployments.\n//   Without it, the session cookie stores the user's TOTP code in plaintext.\n//\n// <VirtualHost ...>\n//   Session On\n//   SessionCookieName session path=/\n//   SessionCryptoCipher aes256\n//   SessionCryptoKey \"<a-strong-random-key>\"\n//   ...\n// </VirtualHost>\n//\n// Preferred redesign (server-side session store):\n// Replace set_session_auth with an opaque session_id; the server stores (session_id, user, issued_token, expiry)\n// in a per-user state file. Path B looks up session_id → server record → validates token, never exposing\n// the raw code client-side."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Requires prior cookie theft (not purely unauthenticated). Cookie theft vectors are common (XSS, shared computers, MITM without TLS, proxy logging). Default mod_session_cookie config (no encryption) per the README maximizes exposure."},
+      "impact": {"score": "medium", "reason": "Cookie theft grants Path B replay (covered by Finding 2) plus an additional distinct Path A replay path using the leaked raw code (no session forgery needed). The raw code is reusable within its 30s validity window (longer with disallow_reuse off). The module-specific defect is storing a credential client-side without enforcing or documenting encryption."},
+      "overall_severity": "medium"
+    },
+    "confidence": {"score": "high", "reason": "set_session_auth lines 768-784 verified to store raw code under MOD_SESSION_PW. Call sites 1139-1141 and 1169-1171 verified to pass the numeric code as the password string. README lines 39-57 deployment config verified to omit SessionCryptoKey. README line 10 verified to reference mod_session_cookie. Default mod_session_cookie behavior (no encryption without SessionCryptoKey) is standard Apache knowledge."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "TOTP code replay within validity window when DISALLOW_REUSE is off (unsafe default for TOTP-only)",
+    "description": "disallow_reuse defaults to false (memset at line 280; only set true if the per-user config file contains a \" DISALLOW_REUSE\" line). With it off, cb_check_code (line 836) never increments res at line 847 because the guard checks data->conf->disallow_reuse — the condition is false. mark_code_invalid (line 907) always returns (cb_data.res == 0) → true. A captured valid 6-digit TOTP code can be submitted multiple times within its validity window with no server-side blocking. Default window_size = 0 (memset) means only the current 30-second step's code is valid; with window_size > 0 the replay window extends. The same opt-in pattern exists in libpam-google-authenticator, but in 2FA mode the password is the large search space — in TOTP-only mode the 30s replay window is sufficient for an automated attacker who has observed the code (shoulder-surfing, network interception, log exposure).",
+    "root_cause": "read_user_config in mod_authn_totp.c at line 280 defaults disallow_reuse to false (memset zeroes the struct) and cb_check_code at line 847 gates res increment on data->conf->disallow_reuse, so with the default the module never blocks TOTP code reuse, allowing a captured code to be replayed within its validity window.",
+    "intended_behavior": "In TOTP-only deployments (no second factor), TOTP codes should be single-use to prevent replay of observed codes within the 30s validity window.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1062, "scope": "authn_totp_check_password", "description": "Apache calls the authn provider with attacker-supplied user and a captured valid TOTP code."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 280, "scope": "read_user_config", "description": "memset(user_config, 0, sizeof(*user_config)) — disallow_reuse defaults to false. Only set true if the per-user config file contains a \" DISALLOW_REUSE\" directive (line 292)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1133, "scope": "authn_totp_check_password", "description": "totp_code == user_code match within the for loop at line 1125 (window -window_size to +window_size; default 0 → only current step)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1134, "scope": "authn_totp_check_password", "description": "mark_code_invalid(r, timestamp, user, totp_config, user_code) called."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 897, "scope": "mark_code_invalid", "description": "Calls check_n_update_file_helper with cb_check_code."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 847, "scope": "cb_check_code", "description": "if ((pNew->totp_code == pOld->totp_code) && data->conf->disallow_reuse) data->res++ — with disallow_reuse false (default), res is never incremented. The if condition short-circuits on disallow_reuse false."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 907, "scope": "mark_code_invalid", "description": "return (cb_data.res == 0) → true (res stayed 0)."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1147, "scope": "authn_totp_check_password", "description": "return AUTH_GRANTED. The captured code is accepted repeatedly within its 30s validity window with no server-side blocking."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "default config: disallow_reuse not set in the user config file (memset default false). Default window_size=0 (only current 30s step)."},
+      {"kind": "authentication_level", "description": "Attacker has observed a valid TOTP code (shoulder-surfing, network interception, log exposure, phishing). Unauthenticated otherwise."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker who has observed a victim enter a TOTP code (shoulder-surfing) or intercepted it (network/log). Wants to authenticate as the victim within the 30s validity window before the code rotates.",
+      "payloads": [
+        "Authorization: Basic base64(victim:<observed-6-digit-code>)",
+        "Send repeatedly within the 30-second TOTP step (default window_size=0)"
+      ],
+      "instructions": [
+        "Attacker observes the victim's TOTP code C (shoulder-surf, MITM, log exposure, phishing).",
+        "Within the current 30-second TOTP step (or (2*window_size+1)*30 seconds if window_size > 0), attacker sends Authorization: Basic base64(victim:C).",
+        "generate_totp_code at line 1126 produces the same code → match at line 1133.",
+        "mark_code_invalid returns true (no reuse tracking because disallow_reuse defaults false) → AUTH_GRANTED.",
+        "In TOTP-only mode there is no second factor to defeat; a single observed code grants access within its validity window."
+      ],
+      "expected_result": "HTTP 200 (authenticated) for each replay of the observed code within its validity window. No lockout, no reuse tracking. Automated replay on botnet time scale means the 30s window is sufficient for an attacker with automated script."
+    },
+    "remediation": {
+      "strategy": "Default disallow_reuse to true (change the memset-init behavior or always set it when no password factor is configured). Document prominently that DISALLOW_REUSE is required for safe TOTP-only operation.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// In read_user_config line 280, change:\n//   memset(user_config, 0, sizeof(*user_config));\n// to:\nmemset(user_config, 0, sizeof(*user_config));\nuser_config->disallow_reuse = true; // safe default: codes are single-use unless operator opts out\n// Also document in README that DISALLOW_REUSE is on by default in TOTP-only deployments."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Requires capturing a valid TOTP code (not unauthenticated; requires shoulder-surf, MITM, log exposure, or phishing). The 30s default window is short but sufficient for an automated attacker. With window_size > 0 the window extends."},
+      "impact": {"score": "medium", "reason": "Single observed code grants access within its 30s validity window. In TOTP-only mode there is no second factor to compensate. The attack is automation-friendly (botnet/parallel replay across the window)."},
+      "overall_severity": "medium"
+    },
+    "confidence": {"score": "high", "reason": "memset at line 280 verified. cb_check_code line 847 guard on data->conf->disallow_reuse verified. Default disallow_reuse=false confirmed. Window_size default 0 (memset) verified at lines 280 and 294-305."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Non-constant-time HMAC comparison (memcmp timing oracle)",
+    "description": "authn_totp_check_authn at line 1274 uses raw memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE) for the 20-byte HMAC comparison. memcmp returns on the first byte mismatch, creating a timing side-channel. The server computes hash = HMAC-SHA1(secret, sent_totp_code || sent_timestamp) and compares against attacker-supplied sent_hash. A local co-tenant with stable timing measurement could theoretically recover HMAC bytes via repeated requests. Remote exploitation is impractical (network RTT jitter dwarfs the nanosecond signal) but the fix is trivial and standard practice for security-critical comparisons.",
+    "root_cause": "authn_totp_check_authn in mod_authn_totp.c at line 1274 uses raw memcmp for the 20-byte HMAC comparison, leaking byte-by-byte timing information instead of a constant-time comparison.",
+    "intended_behavior": "HMAC verification for authentication tokens must use a constant-time comparison to prevent timing side-channels that leak information about the expected HMAC value.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1196, "scope": "authn_totp_check_authn", "description": "Apache calls the check_authn hook with attacker-controlled session cookie."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1270, "scope": "authn_totp_check_authn", "description": "hash = generate_token_hash(r->pool, sent_timestamp, sent_totp_code, totp_config) — server computes expected HMAC."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1274, "scope": "authn_totp_check_authn", "description": "if (0 == memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE)) — raw memcmp returns on first byte mismatch. Timing leaks which bytes of sent_hash match the expected HMAC."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "mod_session_cookie configured without SessionCryptoKey (attacker can forge sent_hash in the session cookie); or attacker has any path to influence sent_hash values reaching this comparison."},
+      {"kind": "environmental_dependency", "description": "Practical remote exploitation requires low-jitter timing measurement; local co-tenant has the best odds. Network exploitation is infeasible due to RTT jitter."}
+    ],
+    "execution": {
+      "attacker_perspective": "Local co-tenant attacker who can measure response times with low jitter. Wants to recover the 20-byte HMAC value to forge a valid session token.",
+      "payloads": [
+        "Forged session cookie with sent_hash = guess (vary byte 0 across 256 values, measure response time, identify the byte with longest response as the correct one)",
+        "Repeat for bytes 1-19 once each prior byte is confirmed"
+      ],
+      "instructions": [
+        "Craft a session cookie with sent_user=victim, sent_password=a fixed 6-digit code, sent_token=base64(timestamp).base64(guess_hash).",
+        "Vary guess_hash[0] across 0x00..0xFF, send many requests per value, measure response time.",
+        "The byte value with the longest average response time is the correct first byte of the expected HMAC.",
+        "Repeat for bytes 1-19 incrementally. Once all 20 bytes are recovered, forge a valid session token."
+      ],
+      "expected_result": "Theoretically, the correct HMAC bytes are recoverable via timing. Remote exploitation is impractical due to network jitter; local co-tenant has feasibility. This is a known best-practice violation with a trivial fix."
+    },
+    "remediation": {
+      "strategy": "Replace memcmp with a constant-time comparison function.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "static int\nct_memcmp(const void *a, const void *b, apr_size_t len)\n{\n    const unsigned char *pa = a, *pb = b;\n    int diff = 0;\n    for (apr_size_t i = 0; i < len; i++)\n        diff |= pa[i] ^ pb[i];\n    return diff;\n}\n\n// At line 1274, replace:\n//   if (0 == memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE))\n// with:\nif (0 == ct_memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE))"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "low", "reason": "Remote exploitation infeasible due to network RTT jitter vs nanosecond-per-byte memcmp signal. Local co-tenant exploitation is theoretically feasible but requires stable timing measurement and many requests per byte."},
+      "impact": {"score": "medium", "reason": "If successful, attacker forges a valid session token, granting authentication. After memcmp passes, verify_totp_code requires a matching .codes entry — without a real .codes entry the forged token alone does not bypass, so the impact is contained unless combined with another finding."},
+      "overall_severity": "low"
+    },
+    "confidence": {"score": "high", "reason": "Line 1274 verified to use raw memcmp. APR has no constant-time memcmp API; the standard fix is a local ct_memcmp function."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Hardcoded base32 TOTP secret in developer helper script",
+    "description": "generate_totp.pl line 9 hardcodes `my $base_32_secret = \"TVANQ4XMI2TH4ISBFJXZMD67BU\";`. The script is committed to a public GitHub repo. If an operator used this script's output to seed a real user's authenticator config without changing the secret, that user's TOTP secret is publicly known and anyone can generate valid TOTP codes for the account indefinitely. test_basic_auth.sh also hardcodes user \"oleksandr\" and target \"https://ostrenko.dev\". The module itself (mod_authn_totp.c) does not reference this script; it's a standalone developer tool, not part of the module runtime.",
+    "root_cause": "generate_totp.pl at line 9 hardcodes a base32 TOTP secret with no mechanism to override it, committing a known credential to a public repository.",
+    "intended_behavior": "Developer helper scripts should not ship with hardcoded production-reusable secrets. The secret should be a required command-line argument or environment variable.",
+    "trace": [
+      {"kind": "entrypoint", "file": "generate_totp.pl", "line": 9, "scope": "generate_totp.pl", "description": "my $base_32_secret = \"TVANQ4XMI2TH4ISBFJXZMD67BU\"; — hardcoded secret, no ARGV parsing, no default override."},
+      {"kind": "propagation", "file": "generate_totp.pl", "line": 10, "scope": "generate_totp.pl", "description": "print totp_token($base_32_secret) — uses the hardcoded secret to generate a TOTP code."},
+      {"kind": "propagation", "file": "test_basic_auth.sh", "line": 11, "scope": "test_basic_auth.sh", "description": "PASSWD=$($DIRNAME/generate_totp.pl) — uses the script's output (the hardcoded secret's TOTP code) as the password for the test."},
+      {"kind": "propagation", "file": "test_basic_auth.sh", "line": 12, "scope": "test_basic_auth.sh", "description": "curl -u oleksandr:$PASSWD https://ostrenko.dev — hardcoded user and target host."},
+      {"kind": "sink", "file": "generate_totp.pl", "line": 9, "scope": "generate_totp.pl", "description": "If the same base32 secret was used to configure the account on the target system (or any production system), anyone with access to the public repo can generate valid TOTP codes for that account — permanent account takeover in TOTP-only mode."}
+    ],
+    "conditions": [
+      {"kind": "user_interaction", "description": "Operator misused the script to seed a real user's TOTP config without changing the secret. The script is a developer helper, not part of the module runtime."}
+    ],
+    "execution": {
+      "attacker_perspective": "Attacker with access to the public repo (github.com/breezerider/totp-authenticator-apache-module). If the maintainer used this script's hardcoded secret to configure their own account, the attacker can generate the same TOTP codes.",
+      "payloads": [
+        "Clone the repo, run ./generate_totp.pl to get a valid TOTP code for the hardcoded secret",
+        "curl -u oleksandr:<generated-code> https://ostrenko.dev/"
+      ],
+      "instructions": [
+        "Clone the public repo.",
+        "Run ./generate_totp.pl which outputs the current valid 6-digit TOTP code for the hardcoded secret.",
+        "If the test target (https://ostrenko.dev) or any other deployment configured the oleksandr account (or any account) with the same base32 secret, the generated code authenticates."
+      ],
+      "expected_result": "If the deployment uses the hardcoded secret, the attacker authenticates. The test_basic_auth.sh script suggests the maintainer's own setup is the target."
+    },
+    "remediation": {
+      "strategy": "Remove the hardcoded secret. Accept the secret as a command-line argument with no default.",
+      "code_changes": [
+        {
+          "file_name": "generate_totp.pl",
+          "fixed_code": "#!/usr/bin/perl -w\nuse strict;\nuse warnings;\nuse Convert::Base32;\nuse Digest::HMAC_SHA1 qw/ hmac_sha1_hex /;\n\ndie \"Usage: $0 <base32-secret>\\n\" unless @ARGV;\nmy $base_32_secret = $ARGV[0];\nprint totp_token($base_32_secret), \"\\n\";\n\nsub totp_token { ... }"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "low", "reason": "Requires operator misuse (using the dev script to seed a real account's TOTP without changing the secret). The script is a developer tool, not loaded by the module runtime."},
+      "impact": {"score": "high", "reason": "If the secret matches a production account in TOTP-only mode, the attacker generates valid codes indefinitely — full account takeover."},
+      "overall_severity": "low"
+    },
+    "confidence": {"score": "high", "reason": "Line 9 verified to contain the hardcoded secret string. test_basic_auth.sh line 11-12 verified to use the script's output and hardcoded user/host. mod_authn_totp.c does not reference the script or its secret — confirmed by full source read."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "r->user set from session cookie before authentication completes",
+    "description": "get_session_auth (line 794) at line 817-819 unconditionally sets r->user = (char *)*user if the session cookie contains a non-NULL username. This executes at line 1221 inside authn_totp_check_authn BEFORE HMAC verification (line 1274), code verification (line 1275), or even format validation (lines 1228-1246). The code comment at line 817 acknowledges this: 'set the user, even though the user is unauthenticated at this point'. On any subsequent DECLINED path (lines 1231, 1245, 1254, 1281, 1293), r->user remains set to the attacker-supplied value from the cookie. Impact: access/audit logs show attacker-chosen usernames for failed requests, polluting audit trails. Potential cross-module confusion because this module hooks at APR_HOOK_FIRST (line 1324) — if another check_authn provider runs after it and checks r->user != NULL as an 'already authenticated' heuristic, it might return OK without performing its own verification. No confirmed exploit against standard Apache modules but it's a known class of auth-confusion bugs.",
+    "root_cause": "get_session_auth in mod_authn_totp.c at lines 817-819 sets r->user from the session cookie username unconditionally, before any verification happens and without reverting on the failed-verification DECLINE paths.",
+    "intended_behavior": "r->user should only be set after authentication completes successfully, not while parsing an unverified session cookie. Attackers must not be able to poison the request's authenticated-user field with arbitrary values from an unsigned/unverified cookie.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1196, "scope": "authn_totp_check_authn", "description": "Apache calls the check_authn hook with attacker-controlled session cookie."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1221, "scope": "authn_totp_check_authn", "description": "get_session_auth(r, &sent_user, &sent_password, &sent_token) reads three values from the cookie."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 817, "scope": "get_session_auth", "description": "if (user && *user) { r->user = (char *)*user; } — sets r->user from the cookie-provided username BEFORE any HMAC verification, format validation, or code verification. The comment at line 817 acknowledges 'set the user, even though the user is unauthenticated at this point'."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 1228, "scope": "authn_totp_check_authn", "description": "If validation fails (non-alnum user, bad password length, config read failure, HMAC mismatch, or verify_totp_code fails), the function returns DECLINED at various points (1231, 1245, 1254, 1281, 1293). r->user remains set to the attacker-supplied value from the cookie."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 1293, "scope": "authn_totp_check_authn", "description": "return DECLINED with r->user still set to attacker-supplied value. Apache's access logs record the attacker-chosen username; if any downstream module treats r->user != NULL as 'already authenticated', it may be fooled."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "mod_session loaded (authn_totp_check_authn registered). Attacker can craft a session cookie with an arbitrary username value."}
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated attacker who wants to pollute access/audit logs or exploit any downstream module that treats r->user != NULL as already-authenticated.",
+      "payloads": [
+        "Session cookie containing realm-<AuthName>-user=<arbitrary-string> (attacker-chosen username)"
+      ],
+      "instructions": [
+        "Attacker crafts or steals a session cookie and sets realm-<AuthName>-user to an arbitrary username.",
+        "Sends a request with the crafted cookie to a protected endpoint.",
+        "get_session_auth sets r->user to the attacker-supplied value before any verification.",
+        "After verification fails (HMAC mismatch, etc.), authn_totp_check_authn returns DECLINED but r->user remains set.",
+        "Apache's access log records the attacker-chosen username for the failed request. If another check_authn provider at lower priority treats r->user != NULL as already authenticated, it may incorrectly authorize."
+      ],
+      "expected_result": "Access logs show attacker-chosen usernames for failed requests. No confirmed cross-module exploit against standard Apache modules, but the pattern is a known auth-confusion class."
+    },
+    "remediation": {
+      "strategy": "Move the r->user assignment from get_session_auth (line 818-819) to after successful verification, just before return OK at line 1279 in authn_totp_check_authn.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "// In get_session_auth (line 794), REMOVE lines 817-820:\n// /* set the user, even though the user is unauthenticated at this point */\n// if (user && *user) {\n//     r->user = (char *) *user;\n// }\n\n// In authn_totp_check_authn, just before return OK at line 1279, add:\nif (sent_user) r->user = (char *) sent_user;\nreturn OK;"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Unauthenticated attacker can craft a cookie; trivially triggers. No confirmed standard-module exploitation, but the log-injection and potential cross-module confusion are real concerns."},
+      "impact": {"score": "low", "reason": "Log/audit-trail pollution with attacker-chosen usernames. No confirmed full auth bypass against standard Apache modules; worst case is a downstream module confusable by r->user != NULL."},
+      "overall_severity": "low"
+    },
+    "confidence": {"score": "high", "reason": "Lines 817-819 verified. Comment at line 817 confirms the pre-verification assignment intent. authn_totp_check_authn registered at APR_HOOK_FIRST (line 1324) verified."}
+  }
+]
