@@ -4,16 +4,15 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
 use Apache::TestRequest;
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
-use Test::More ();
+use Test::More;
 plan tests => 2;
 
-local $Test::More::TODO = 'F7: DISALLOW_REUSE must reject same-code replay within window';
+local $TODO = 'F7: DISALLOW_REUSE must reject same-code replay within window';
 
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 

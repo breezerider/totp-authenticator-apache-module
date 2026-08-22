@@ -4,8 +4,8 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
 use Apache::TestRequest;
+use Test::More;
 plan tests => 1;
 
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );

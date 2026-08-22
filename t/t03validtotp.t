@@ -4,8 +4,8 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
 use Apache::TestRequest;
+use Test::More;
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 

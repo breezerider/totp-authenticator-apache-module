@@ -5,16 +5,15 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
 use Apache::TestRequest;
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
-use Test::More ();
+use Test::More;
 plan tests => 2;
 
-local $Test::More::TODO = 'F2: session token must carry server-side expiry (replay denied)';
+local $TODO = 'F2: session token must carry server-side expiry (replay denied)';
 
 # perform a successful Basic auth which issues a session cookie
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));

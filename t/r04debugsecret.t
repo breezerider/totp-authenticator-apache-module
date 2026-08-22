@@ -5,17 +5,17 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
+use Apache::Test ();
 use Apache::TestRequest;
 use Apache::TestConfig;
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
-use Test::More ();
+use Test::More;
 plan tests => 2;
 
-local $Test::More::TODO = 'F5: debug log must not leak the shared secret';
+local $TODO = 'F5: debug log must not leak the shared secret';
 
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 GET '/protected/', username => 'testuser', password => $code;

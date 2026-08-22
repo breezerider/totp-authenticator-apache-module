@@ -5,12 +5,11 @@
 use strict;
 use warnings FATAL => 'all';
 
-use Apache::Test;
 use Apache::TestRequest;
-use Test::More ();
+use Test::More;
 plan tests => 2;
 
-local $Test::More::TODO = 'F4: scratch code must be permanently consumed (reuse denied)';
+local $TODO = 'F4: scratch code must be permanently consumed (reuse denied)';
 
 # first use is valid (stub-gated scratch consumption not applied)
 my $first = GET '/protected/', username => 'testuser', password => '12345678';
