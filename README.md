@@ -2,6 +2,9 @@
 
 Implementation follows the [Google Authenticator open source standard](https://github.com/google/google-authenticator).
 
+Per-user config files use the [Google Authenticator file format](docs/FILEFORMAT.md)
+(vendored from google-authenticator-libpam, Apache-2.0).
+
 ## Features
 
 1. Authentication using TOTP codes and scratch codes
