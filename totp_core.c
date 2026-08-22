@@ -546,7 +546,7 @@ parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     tmp = apr_pencode_base16_binary(pool, *hash, APR_SHA1_DIGESTSIZE,
                                     APR_ENCODE_COLON, NULL);
     log(log_ctx, TOTP_LOG_DEBUG, 0,
-        "parse_authn_token: token -> time %" APR_TIME_T_FMT
+        "parse_authn_token: token \"%s\" -> time %" APR_TIME_T_FMT
         ", hash \"%s\"", token, timestamp ? *timestamp : 0L,
         hash ? tmp : "<NULL>");
 

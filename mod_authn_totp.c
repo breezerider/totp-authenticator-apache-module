@@ -48,6 +48,22 @@
 #include "mod_auth.h"
 #include "mod_session.h"
 
+#include "totp_core.h"
+
+/* DI logging shim: adapts Apache's ap_log_rerror to the pure totp_log_fn. */
+static void
+totp_log_apache(void *log_ctx, int level, apr_status_t status,
+                const char *fmt, ...)
+{
+    request_rec *r = (request_rec *) log_ctx;
+    char buf[1024];
+    va_list va;
+    va_start(va, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, va);
+    va_end(va);
+    ap_log_rerror(APLOG_MARK, level, status, r, "%s", buf);
+}
+
 static APR_OPTIONAL_FN_TYPE(ap_session_load) *ap_session_load_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_get)  *ap_session_get_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
@@ -55,116 +71,6 @@ static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
 #define DEBUG_TOTP_AUTH
 
 /* Helper functions */
-
-#define max(a,b)             \
-({                           \
-    __typeof__ (a) _a = (a); \
-    __typeof__ (b) _b = (b); \
-    _a > _b ? _a : _b;       \
-})
-
-#define min(a,b)             \
-({                           \
-    __typeof__ (a) _a = (a); \
-    __typeof__ (b) _b = (b); \
-    _a < _b ? _a : _b;       \
-})
-
-    static bool
-                    is_digit_str(const char *val)
-{
-    const char     *tmp = val;
-    for (; *tmp; ++tmp)
-        if (!apr_isdigit(*tmp))
-            return false;
-    return true;
-}
-
-static bool
-is_alnum_str(const char *val)
-{
-    const char     *tmp = val;
-    for (; *tmp; ++tmp)
-        if (!apr_isalnum(*tmp))
-            return false;
-    return true;
-}
-
-/**
-  * \brief get_timestamp Get number of complete 30-second intervals since 00:00:00 January 1, 1970 UTC
-  * \param ts number of microseconds since since 00:00:00 January 1, 1970 UTC
-  * \return number of complete 30-second intervals since 00:00:00 January 1, 1970 UTC
- **/
-static          apr_time_t
-to_totp_timestamp(apr_time_t ts)
-{
-    /* count number of 30-second intervals */
-    return apr_time_sec(ts) / 30;
-}
-
-/**
-  * \brief hmac_sha1 HMAC SHA1 implementation (adapted from code by Markus Gutschke)
- **/
-static void
-hmac_sha1(const unsigned char *key, unsigned int keyLength,
-          const unsigned char *data, unsigned int dataLength,
-          char unsigned *result, unsigned int resultLength)
-{
-    int             i;
-    apr_sha1_ctx_t  ctx;
-
-    unsigned char   sha[APR_SHA1_DIGESTSIZE];
-    unsigned char   tmp_key[64];
-    unsigned char   hashed_key[APR_SHA1_DIGESTSIZE];
-
-    if (keyLength > 64) {
-        // The key can be no bigger than 64 bytes. If it is, we'll hash it down to
-        // 20 bytes.
-        apr_sha1_init(&ctx);
-        apr_sha1_update(&ctx, key, keyLength);
-        apr_sha1_final(hashed_key, &ctx);
-        key = hashed_key;
-        keyLength = APR_SHA1_DIGESTSIZE;
-    }
-
-    // The key for the inner digest is derived from our key, by padding the key
-    // the full length of 64 bytes, and then XOR'ing each byte with 0x36.
-    for (i = 0; i < keyLength; ++i) {
-        tmp_key[i] = key[i] ^ 0x36;
-    }
-    memset(tmp_key + keyLength, 0x36, 64 - keyLength);
-
-    // Compute inner digest
-    apr_sha1_init(&ctx);
-    apr_sha1_update(&ctx, tmp_key, 64);
-    apr_sha1_update(&ctx, data, dataLength);
-    apr_sha1_final(sha, &ctx);
-
-    // The key for the outer digest is derived from our key, by padding the key
-    // the full length of 64 bytes, and then XOR'ing each byte with 0x5C.
-    for (i = 0; i < keyLength; ++i) {
-        tmp_key[i] = key[i] ^ 0x5C;
-    }
-    memset(tmp_key + keyLength, 0x5C, 64 - keyLength);
-
-    // Compute outer digest
-    apr_sha1_init(&ctx);
-    apr_sha1_update(&ctx, tmp_key, 64);
-    apr_sha1_update(&ctx, sha, APR_SHA1_DIGESTSIZE);
-    apr_sha1_final(sha, &ctx);
-
-    // Copy result to output buffer and truncate or pad as necessary
-    memset(result, 0, resultLength);
-    if (resultLength > APR_SHA1_DIGESTSIZE) {
-        resultLength = APR_SHA1_DIGESTSIZE;
-    }
-    memcpy(result, sha, resultLength);
-
-    // Zero out all internal data structures
-    memset(hashed_key, 0, sizeof(hashed_key));
-    memset(sha, 0, sizeof(sha));
-    memset(tmp_key, 0, sizeof(tmp_key));
-}
 
 /* Module configuration */
 
@@ -217,168 +123,18 @@ module AP_MODULE_DECLARE_DATA authn_totp_module;
 
 /* Authentication Helpers */
 
-typedef struct {
-    const char     *shared_key;
-    apr_size_t      shared_key_len;
-    bool            disallow_reuse;
-    unsigned char   window_size;
-    unsigned int    rate_limit_count;
-    apr_time_t      rate_limit_seconds;
-    unsigned int    scratch_codes[10];
-    unsigned char   scratch_codes_count;
-} totp_user_config;
-
-typedef struct {
-    totp_user_config *conf;
-    apr_time_t      exp;
-    unsigned int    res;
-} totp_file_helper_cb_data;
-
-/**
- * \brief totp_file_helper_cb Callback function used by check_n_update_file_helper
- * \param new Pointer to new data entry
- * \param old Pointer to an existing data entry
- * \param data Pointert to callback function data
- * \return if old if not NULL then retunr true if existing entry should be kept, false otherwise.
- * When old is NULL, return if true if new entry should be appended to the file, false otherwise.
-**/
-typedef bool    (*totp_file_helper_cb)(const void *new, const void *old,
-                                       totp_file_helper_cb_data * data);
-
 /**
   * \brief read_user_config Read a user's TOTP configuration from configuration file
+  * \param r Request
   * \param user User name
   * \param token_dir Directory contianing TOTP configuration
-  * \param pool The pool which we are logging for
   * \return Pointer to structure containing TOTP configuration for given user on success, NULL otherwise
+  * \note Thin wrapper: pure logic lives in read_user_config_pure (totp_core).
  **/
 static totp_user_config *
 read_user_config(request_rec *r, const char *user, const char *token_dir)
 {
-    const char     *psep = " ";
-    char           *config_filename;
-    char           *token, *last;
-    char            line[MAX_STRING_LEN];
-    char            err_char;
-    unsigned int    line_len = 0, line_no = 0;
-    apr_status_t    status;
-    ap_configfile_t *config_file;
-    totp_user_config *user_config = NULL;
-
-    config_filename = apr_psprintf(r->pool, "%s/%s", token_dir, user);
-
-    status = ap_pcfg_openfile(&config_file, r->pool, config_filename);
-
-    if (status != APR_SUCCESS) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "read_user_config: could not open user configuration file \"%s\"",
-                      config_filename);
-        return NULL;
-    }
-
-    user_config = apr_palloc(r->pool, sizeof(*user_config));
-    memset(user_config, 0, sizeof(*user_config));
-
-    while (!(ap_cfg_getline(line, MAX_STRING_LEN, config_file))) {
-        /* Bump line number counter */
-        line_no++;
-        /* Skip blank lines. */
-        if (!line[0])
-            continue;
-        /* Parse authentication settings. */
-        if (line[0] == '"') {
-            token = apr_strtok(&line[2], psep, &last);
-            if (token != NULL) {
-                if (0 == apr_strnatcmp(token, "DISALLOW_REUSE")) {
-                    user_config->disallow_reuse = true;
-                } else if (0 == apr_strnatcmp(token, "WINDOW_SIZE")) {
-                    token = apr_strtok(NULL, psep, &last);
-
-                    if (!is_digit_str(token))
-                        ap_log_rerror(APLOG_MARK,
-                                      APLOG_ERR,
-                                      0, r,
-                                      "read_user_config: window size value \"%s\" contains invalid characters at line %d",
-                                      token, line_no);
-                    else
-                        user_config->window_size =
-                            max(0, min(apr_atoi64(token), 32));
-                } else if (0 == apr_strnatcmp(token, "RATE_LIMIT")) {
-                    token = apr_strtok(NULL, psep, &last);
-
-                    if (!is_digit_str(token))
-                        ap_log_rerror(APLOG_MARK,
-                                      APLOG_ERR,
-                                      0, r,
-                                      "read_user_config: rate limit count value \"%s\" contains invalid characters at line %d",
-                                      token, line_no);
-                    else
-                        user_config->rate_limit_count =
-                            max(0, min(apr_atoi64(token), 5));
-
-                    token = apr_strtok(NULL, psep, &last);
-
-                    if (!is_digit_str(token)) {
-                        user_config->rate_limit_count = 0;
-                        ap_log_rerror(APLOG_MARK,
-                                      APLOG_ERR,
-                                      0, r,
-                                      "read_user_config: rate limit seconds value \"%s\" contains invalid characters at line %d",
-                                      token, line_no);
-                    } else
-                        user_config->rate_limit_seconds =
-                            max(0, min(apr_atoi64(token), 300));
-                } else
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG,
-                                  0, r,
-                                  "read_user_config: unrecognized directive \"%s\" at line %d",
-                                  line, line_no);
-
-            } else
-                ap_log_rerror(APLOG_MARK, APLOG_DEBUG,
-                              0, r,
-                              "read_user_config: skipping comment line \"%s\" at line %d",
-                              line, line_no);
-        }
-        /* Shared key is on the first valid line */
-        else if (!user_config->shared_key) {
-            token = apr_pstrdup(r->pool, line);
-            line_len = strlen(token);
-
-            user_config->shared_key =
-                apr_pdecode_base32(r->pool, token, line_len, APR_ENCODE_NONE,
-                                   &user_config->shared_key_len);
-
-            if (!user_config->shared_key) {
-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "read_user_config: could not find a valid BASE32 encoded secret at line %d",
-                              line_no);
-                return NULL;
-            }
-        }
-        /* Handle scratch codes */
-        else {
-            token = apr_pstrdup(r->pool, line);
-            line_len = strlen(token);
-
-            /* validate scratch code */
-            if (!is_digit_str(token))
-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "read_user_config: scratch code \"%s\" contains invalid characters and was skipped at line %d",
-                              line, line_no);
-            else if (user_config->scratch_codes_count < 10)
-                user_config->scratch_codes[user_config->scratch_codes_count++]
-                    = apr_atoi64(token);
-            else
-                ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "read_user_config: scratch code \"%s\" at line %d was skipped, only 10 scratch codes per user are supported",
-                              line, line_no);
-        }
-    }
-
-    ap_cfg_closefile(config_file);
-
-    return user_config;
+    return read_user_config_pure(r->pool, totp_log_apache, r, user, token_dir);
 }
 
 /**
@@ -403,49 +159,8 @@ get_user_config(request_rec *r, const char *user)
 }
 
 /**
-  * \brief generate_totp_code Generate a one time password using shared secret and timestamp
-  * \param timestamp Unix timestamp
-  * \param totp_config Pointer to structure containing TOTP configuration
-  * \param hash_out Either NULL or a pointer to memory location to store the SHA1 hash digest
-  * \return TOTP code as an unsigned integer
- **/
-static unsigned int
-generate_totp_code(apr_time_t timestamp, const totp_user_config *totp_config)
-{
-    unsigned char   hash[APR_SHA1_DIGESTSIZE];
-    const size_t    challenge_size = sizeof(apr_time_t);
-    unsigned char   challenge_data[sizeof(apr_time_t)];
-    unsigned int    totp_code = 0;
-    int             j, offset;
-
-    for (j = challenge_size; j--; timestamp >>= 8)
-        challenge_data[j] = timestamp;
-
-    hmac_sha1(totp_config->shared_key,
-              totp_config->shared_key_len,
-              challenge_data, challenge_size, hash, APR_SHA1_DIGESTSIZE);
-    offset = hash[APR_SHA1_DIGESTSIZE - 1] & 0xF;
-    for (j = 0; j < 4; ++j) {
-        totp_code <<= 8;
-        totp_code |= hash[offset + j];
-    }
-    memset(hash, 0, sizeof(hash));
-    totp_code &= 0x7FFFFFFF;
-    totp_code %= 1000000;
-
-    return totp_code;
-}
-
-/**
   * \brief check_n_update_file_helper Update file entries and apend new entry
-  * \param r Request
-  * \param filepath Path to target file
-  * \param entry Pointer to new data entry
-  * \param entry_size Size of the entry data structure in bytes
-  * \param cb_check Pointer to callback function that is called on each entry
-  * \param cb_data Pointert to callback function data
-  * \param pool APR pool
-  * \return Pointer to structure containing TOTP configuration for given user on success, NULL otherwise
+  * \note Thin wrapper: pure logic lives in check_n_update_file_helper_pure (totp_core).
  **/
 static          apr_status_t
 check_n_update_file_helper(request_rec *r, const char *filepath,
@@ -453,180 +168,12 @@ check_n_update_file_helper(request_rec *r, const char *filepath,
                            totp_file_helper_cb cb_check,
                            totp_file_helper_cb_data *cb_data)
 {
-    apr_status_t    status;
-    const char     *tmp_filepath;
-    apr_file_t     *tmp_file;
-    apr_file_t     *target_file;
-    apr_finfo_t     target_finfo;
-    apr_mmap_t     *target_mmap;
-    apr_size_t      bytes_written;
-    apr_time_t      timestamp = *((apr_time_t *) entry);
-    apr_size_t      entry_pos;
-    apr_time_t      entry_time;
-    const char     *file_data;
-
-    tmp_filepath = apr_psprintf(r->pool, "%s.%" APR_TIME_T_FMT, filepath, timestamp);
-
-    status = apr_file_open(&tmp_file,   /* temporary file handle */
-                           tmp_filepath,        /* file name */
-                           APR_FOPEN_EXCL |     /* return an error if file exists */
-                           APR_FOPEN_WRITE |    /* open file for writing */
-                           APR_FOPEN_CREATE |   /* create file if it does * not
-                                                 * exist */
-                           APR_FOPEN_BUFFERED | /* buffered file IO */
-                           APR_FOPEN_TRUNCATE,  /* truncate file to 0 length */
-                           APR_UREAD | APR_UWRITE,      /* set read/write
-                                                         * permissions * only for
-                                                         * owner */
-                           r->pool      /* memory pool to use */
-        );
-    if (APR_SUCCESS != status) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "totp_update_file_helper: could not create temporary file \"%s\"",
-                      tmp_filepath);
-        return status;
-    }
-
-    status = apr_file_open(&target_file,        /* target file handle */
-                           filepath,    /* file name */
-                           APR_FOPEN_READ,      /* open file for reading */
-                           APR_FPROT_OS_DEFAULT,        /* default permissions */
-                           r->pool      /* memory pool to use */
-        );
-    if ((APR_SUCCESS != status) && (APR_ENOENT != status)) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "totp_update_file_helper: could not open target file \"%s\"",
-                      filepath);
-        apr_file_close(tmp_file);
-        return status;
-    }
-
-    if (APR_ENOENT != status) {
-        /* Read current target file contents into a memory map */
-        if ((status =
-             apr_file_info_get(&target_finfo, APR_FINFO_SIZE,
-                               target_file)) != APR_SUCCESS) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                          "totp_update_file_helper: could not get target file \"%s\" size",
-                          filepath);
-            apr_file_close(tmp_file);
-            return status;
-        }
-        if ((status =
-             apr_mmap_create(&target_mmap, target_file, 0, target_finfo.size,
-                             APR_MMAP_READ, r->pool)) != APR_SUCCESS) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                          "totp_update_file_helper: could not load target file \"%s\" into memory",
-                          filepath);
-            apr_file_close(tmp_file);
-            return status;
-        }
-
-        /* close the target file once contents have been loaded into memory */
-        apr_file_close(target_file);
-
-        /* process the file contents */
-        file_data = target_mmap->mm;
-        for (entry_pos = 0; entry_pos < target_mmap->size;
-             entry_pos += entry_size, file_data += entry_size) {
-            entry_time = *((apr_time_t *) file_data);
-
-            if (timestamp >= entry_time) {
-                /* check if entry time is within time tolerance */
-                if ((*cb_check) (entry, file_data, cb_data)) {
-                    /* keep the entry */
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "totp_update_file_helper: entry %ld is kept, cb_data->res = %u",
-                                  entry_time, cb_data->res);
-                    bytes_written = entry_size;
-                    if (((status =
-                          apr_file_write(tmp_file, file_data,
-                                         &bytes_written)) != APR_SUCCESS)
-                        || (bytes_written != entry_size)) {
-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                                      "totp_update_file_helper: could not write to temporary file \"%s\"",
-                                      tmp_filepath);
-                        apr_mmap_delete(target_mmap);
-                        apr_file_close(tmp_file);
-                        return status;
-                    }
-                } else {
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "totp_update_file_helper: entry %ld is NOT kept, cb_data->res = %u",
-                                  entry_time, cb_data->res);
-                }
-            } else {
-                /* entry is in the future */
-                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                              "totp_update_file_helper: entry %ld is in the future and will be dropped",
-                              entry_time);
-            }
-        }
-
-        /* delete the memory map */
-        apr_mmap_delete(target_mmap);
-    }
-
-    /* add current entry to file */
-    if ((*cb_check) (entry, NULL, cb_data)) {
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                      "totp_update_file_helper: adding new entry %ld, cb_data->res = %u",
-                      timestamp, cb_data->res);
-        bytes_written = entry_size;
-        if (((status =
-              apr_file_write(tmp_file, entry, &bytes_written)) != APR_SUCCESS)
-            || (bytes_written != entry_size)) {
-            ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                          "totp_update_file_helper: could not write to temporary file \"%s\"",
-                          tmp_filepath);
-            apr_file_close(tmp_file);
-            return status;
-        }
-    } else {
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                      "totp_update_file_helper: NOT adding new entry %ld, cb_data->res = %u",
-                      timestamp, cb_data->res);
-    }
-
-    apr_file_close(tmp_file);
-
-    status = apr_file_rename(tmp_filepath, filepath, r->pool);
-    if (APR_SUCCESS != status) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "totp_update_file_helper: unable to move file \"%s\" to \"%s\"",
-                      tmp_filepath, filepath);
-        return status;
-    }
-
-    return APR_SUCCESS;
+    return check_n_update_file_helper_pure(r->pool, totp_log_apache, r,
+                                           filepath, entry, entry_size,
+                                           cb_check, cb_data);
 }
 
 /* Authentication Helpers: Toekn Authentication */
-
-/**
-  * \brief generate_token_hash Generate token hash from TOTP password and timestamp
-  * \param timestamp Unix timestamp
-  * \param totp_code TOTP code
-  * \param totp_config Pointer to structure containing TOTP configuration
-  * \return Pointer to memory location that contains the SHA1 hash digest
- **/
-static unsigned char *
-generate_token_hash(apr_pool_t *pool, apr_time_t timestamp, unsigned int totp_code,
-                    const totp_user_config *totp_config)
-{
-    const apr_size_t challenge_len = sizeof(apr_time_t) + sizeof(unsigned int);
-    unsigned char   challenge_data[challenge_len];
-    unsigned char  *hash = apr_palloc(pool, APR_SHA1_DIGESTSIZE);
-
-    memcpy(challenge_data, &totp_code, sizeof(unsigned int));
-    memcpy(challenge_data + sizeof(unsigned int), &timestamp, sizeof(apr_time_t));
-
-    hmac_sha1(totp_config->shared_key,
-              totp_config->shared_key_len,
-              challenge_data, challenge_len, hash, APR_SHA1_DIGESTSIZE);
-
-    return hash;
-}
 
 /**
   * \brief generate_authn_token Generate an authentication token
@@ -634,32 +181,14 @@ generate_token_hash(apr_pool_t *pool, apr_time_t timestamp, unsigned int totp_co
   * \param timestamp Unix timestamp
   * \param totp_code TOTP code
   * \return Pointer to string containing the authentication token on success, NULL otherwise
+  * \note Thin wrapper: pure logic lives in generate_authn_token_pure (totp_core).
  **/
 static const char *
 generate_authn_token(request_rec *r, apr_time_t timestamp, unsigned int totp_code,
                      const totp_user_config *totp_config)
 {
-    const char     *challenge;
-    const char     *token;
-    const char     *hash;
-
-    hash = generate_token_hash(r->pool, timestamp, totp_code, totp_config);
-
-    token =
-        apr_pencode_base64_binary(r->pool, hash, APR_SHA1_DIGESTSIZE,
-                                  APR_ENCODE_NONE, NULL);
-    challenge =
-        apr_pencode_base64_binary(r->pool, (unsigned char *) &timestamp,
-                                  sizeof(apr_time_t), APR_ENCODE_NONE, NULL);
-
-    token = apr_pstrcat(r->pool, challenge, ".", token, NULL);
-
-    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "generate_authn_token: time %" APR_TIME_T_FMT
-                  ", TOTP code \"%6.6u\" -> token \"%s\"",
-                  timestamp, totp_code, token);
-
-    return token;
+    return generate_authn_token_pure(r->pool, totp_log_apache, r,
+                                     timestamp, totp_code, totp_config);
 }
 
 /**
@@ -674,76 +203,8 @@ static bool
 parse_authn_token(request_rec *r, const char *token,
                   apr_time_t *timestamp, unsigned char **hash)
 {
-    char           *input = apr_pmemdup(r->pool, token, strlen(token) + 1);
-    char           *value, *last;
-    const char     *psep = ".";
-    const char     *tmp;
-    apr_size_t      len = 0;
-    apr_status_t    status;
-
-
-    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "parse_authn_token: parsing token \"%s\"", token);
-
-    value = apr_strtok(input, psep, &last);
-    if (value != NULL) {
-        if (timestamp) {
-            status =
-                apr_decode_base64_binary(NULL, value, APR_ENCODE_STRING,
-                                         APR_ENCODE_NONE, &len);
-            if (len == sizeof(apr_time_t))
-                status =
-                    apr_decode_base64_binary((unsigned char *) timestamp, value,
-                                             APR_ENCODE_STRING, APR_ENCODE_NONE,
-                                             &len);
-
-            if ((status != APR_SUCCESS) || (len != sizeof(apr_time_t))) {
-                ap_log_rerror(APLOG_MARK,
-                              APLOG_ERR,
-                              status, r,
-                              "parse_authn_token: failed to decode the timestamp");
-                return false;
-            }
-        }
-
-        value = apr_strtok(NULL, psep, &last);
-        if (!value) {
-            ap_log_rerror(APLOG_MARK,
-                          APLOG_ERR,
-                          0, r, "parse_authn_token: hash string is absent");
-            return false;
-        } else if (hash) {
-            status =
-                apr_decode_base64_binary(NULL, value, APR_ENCODE_STRING,
-                                         APR_ENCODE_NONE, &len);
-            if (len == APR_SHA1_DIGESTSIZE)
-                status =
-                    apr_decode_base64_binary(*hash, value, APR_ENCODE_STRING,
-                                             APR_ENCODE_NONE, &len);
-
-            if ((status != APR_SUCCESS) || (len != APR_SHA1_DIGESTSIZE)) {
-                ap_log_rerror(APLOG_MARK,
-                              APLOG_ERR,
-                              status, r,
-                              "parse_authn_token: failed to decode the hash");
-                return false;
-            }
-        }
-    } else {
-        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                      "parse_authn_token: token \"%s\" could not be split", token);
-        return false;
-    }
-
-    tmp =
-        apr_pencode_base16_binary(r->pool, *hash, APR_SHA1_DIGESTSIZE,
-                                  APR_ENCODE_COLON, NULL);
-    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "parse_authn_token: token \"%s\" -> time %" APR_TIME_T_FMT
-                  ", hash \"%s\"", token, timestamp ? *timestamp : 0L,
-                  hash ? tmp : "<NULL>");
-
-    return true;
+    return parse_authn_token_pure(r->pool, totp_log_apache, r,
+                                  token, timestamp, hash);
 }
 
 /* Session cookie support */
@@ -827,34 +288,6 @@ get_session_auth(request_rec *r, const char **user, const char **password,
 
 /* Authentication Helpers: Disallow TOTP Code Reuse */
 
-typedef struct {
-    apr_time_t      timestamp;
-    unsigned int    totp_code;
-} totp_login_rec;
-
-bool
-cb_check_code(const void *new, const void *old, totp_file_helper_cb_data *data)
-{
-    if (old) {
-        const apr_time_t timedelta = apr_time_from_sec(data->exp);
-        /* check for an existing login entry with new TOTP code */
-        totp_login_rec *pNew = (totp_login_rec *) new;
-        totp_login_rec *pOld = (totp_login_rec *) old;
-
-        /* check if entry time is within time tolerance */
-        if ((pNew->timestamp - pOld->timestamp) <= timedelta) {
-            /* check if entry code matches current one */
-            if ((pNew->totp_code == pOld->totp_code) && data->conf->disallow_reuse)
-                data->res++;
-            return true;
-        }
-        return false;
-    } else {
-        /* should new entry be appended to the file? */
-        return true;
-    }
-}
-
 /**
   * \brief mark_code_invalid Mark a TOTP code invalid
   * \param r Request
@@ -909,30 +342,6 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
 
 /* Authentication Helpers: Validate TOTP login */
 
-bool
-cb_verify_code(const void *new, const void *old, totp_file_helper_cb_data *data)
-{
-    if (old) {
-        const apr_time_t timedelta = apr_time_from_sec(data->exp);
-        /* check for an existing login entry with new TOTP code */
-        totp_login_rec *pNew = (totp_login_rec *) new;
-        totp_login_rec *pOld = (totp_login_rec *) old;
-
-        /* check if entry time is within time tolerance */
-        if ((pNew->timestamp - pOld->timestamp) <= timedelta) {
-            /* check if entry code matches current one */
-            if ((pOld->timestamp == pNew->timestamp) &&
-                (pOld->totp_code == pNew->totp_code))
-                data->res++;
-            return true;
-        }
-        return false;
-    } else {
-        /* should new entry be appended to the file? */
-        return false;
-    }
-}
-
 /**
   * \brief verify_totp_code Verify TOTP login data
   * \param r Request
@@ -986,26 +395,6 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
 }
 
 /* Authentication Helpers: Rate Limiting User Logins */
-
-bool
-cb_rate_limit(const void *new, const void *old, totp_file_helper_cb_data *data)
-{
-    if (old) {
-        apr_time_t      curr = *((apr_time_t *) new);
-        apr_time_t      prev = *((apr_time_t *) old);
-
-        if (curr > prev) {
-            /* check if entry time is within time tolerance */
-            if ((curr - prev) <= apr_time_from_sec(data->conf->rate_limit_seconds)) {
-                data->res++;
-                return true;
-            }
-        }
-        return false;
-    } else {
-        return true;
-    }
-}
 
 /**
   * \brief check_rate_limit Check if a user's login attempt is still within the rate limit
