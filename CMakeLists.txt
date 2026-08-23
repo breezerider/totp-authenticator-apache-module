@@ -4,6 +4,9 @@ project(mod_authn_totp C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# clangd: emit build/compile_commands.json on every configure (re-runs when
+# CMakeLists.txt changes, i.e. when a source file is added).
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 
 find_package(APR REQUIRED)
