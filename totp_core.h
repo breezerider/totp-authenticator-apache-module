@@ -28,11 +28,19 @@ typedef struct {
     unsigned int    totp_code;
 } totp_login_rec;
 
+/* consumed scratch record: leading apr_time_t keeps the pure helper's
+ * order + future-drop branches from ever evicting a stored code. sizeof == 16. */
+typedef struct {
+    apr_time_t   ts;    /* insertion wall-clock; monotonic within this user */
+    unsigned int code;
+} totp_scratch_entry;
+
 typedef struct {
     totp_user_config *conf;
     apr_time_t      exp;
     unsigned int    res;
     apr_time_t      now;   /* wall-clock anchor for cb_verify_code (always set) */
+    bool            append_membership; /* D4/fix: true=append new code, false=read-only check */
 } totp_file_helper_cb_data;
 
 typedef bool (*totp_file_helper_cb)(const void *new_entry, const void *old_entry,
@@ -69,6 +77,8 @@ bool            cb_verify_code(const void *new_entry, const void *old_entry,
                                totp_file_helper_cb_data *data);
 bool            cb_rate_limit(const void *new_entry, const void *old_entry,
                               totp_file_helper_cb_data *data);
+bool            cb_scratch_consumed(const void *new_entry, const void *old_entry,
+                                    totp_file_helper_cb_data *data);
 
 /* Pure wall-clock expiry check (F2) and the fix-definition seam. Returns
  * whether the wall-clock window (now - sent) has exceeded expires_sec.
@@ -118,6 +128,12 @@ void apply_defaults(totp_user_config *cfg, const totp_defaults *d,
                     totp_log_fn log, void *log_ctx, const char *user);
 #define TOTP_HAS_F3_FIX
 #define TOTP_HAS_F7_FIX
+
+/* D4 (F4): scratch codes permanently consumed. `cb_scratch_consumed` is the
+ * keep/evict + append callback; the module helpers run it over the permanent
+ * `<stateDir>/<user>.scratch-consumed` file with the D1 lock seam. Defined here
+ * so the F4 stub drops out and the F4 unit suite exercises this real impl. */
+#define TOTP_HAS_F4_FIX
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,

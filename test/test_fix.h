@@ -11,9 +11,6 @@
 bool            token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t exp);
 void            apply_defaults(totp_user_config *cfg, const totp_defaults *d,
                                totp_log_fn log, void *log_ctx, const char *user);
-bool            cb_check_scratch_consumed(unsigned int code,
-                                          const unsigned int *consumed,
-                                          unsigned int n);
 const char     *totp_generate_session_id(apr_pool_t *pool);
 
 #endif /* TOTP_TEST_FIX_H */

@@ -1,6 +1,5 @@
-# R01 — red-TODO (contract F4): scratch code reused within the window should be
-# 401, today authenticates 200. The buggy behavior keeps the FIRST use working;
-# a second use of the same scratch code currently SUCCEEDS. Semicolon-free.
+# R01 — F4 scratch-code permanent consumption: a scratch code authenticates on
+# first use (200) and is denied on immediate reuse (401). Semicolon-free.
 
 use strict;
 use warnings FATAL => 'all';
@@ -9,12 +8,10 @@ use Apache::TestRequest;
 use Test::More;
 plan tests => 2;
 
-local $TODO = 'F4: scratch code must be permanently consumed (reuse denied)';
-
-# first use is valid (stub-gated scratch consumption not applied)
+# first use is valid (scratch code not yet consumed)
 my $first = GET '/protected/', username => 'testuser', password => '87654321';
 ok $first->code == 200, 'scratch code authenticates on first use';
 
-# same scratch code must NOT authenticate again (desired, red today)
+# same scratch code must NOT authenticate again (permanently consumed)
 my $second = GET '/protected/', username => 'testuser', password => '87654321';
 ok $second->code == 401, 'same scratch code reused should be 401';

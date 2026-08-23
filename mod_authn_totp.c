@@ -638,6 +638,85 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     return (cb_data.res < totp_config->rate_limit_count);
 }
 
+/* Authentication Helpers: Scratch-code permanent consumption */
+
+/* D4 (F4): run the `cb_scratch_consumed` helper over the permanent per-user
+ * `<stateDir>/<user>.scratch-consumed` file, under the same `.lock` as the
+ * other three helper call sites. `append=true` writes the consumed code
+ * (consume_scratch_code); `append=false` is a read-only check
+ * (is_scratch_consumed). On success, `*res` receives the count of stored
+ * entries that matched `code` (0 == not yet consumed). Returns FALSE on any
+ * non-APR_SUCCESS helper result — callers treat that as fail-closed. */
+static bool
+run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
+               totp_user_config *totp_config, unsigned int code, bool append,
+               int *res)
+{
+    char                    *consumed_path;
+    totp_scratch_entry       e;
+    totp_file_helper_cb_data cb;
+    apr_file_t              *lock_fd = NULL;
+    apr_status_t             status;
+
+    if (!conf->stateDir) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "scratch consumption: TOTPAuthStateDir is not defined");
+        return false;   /* no state dir: cannot verify or persist -> fail-closed */
+    }
+
+    consumed_path = apr_psprintf(r->pool, "%s/%s.scratch-consumed",
+                                 conf->stateDir, user);
+
+    status = apr_file_open(&lock_fd,
+                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                           APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
+                           r->pool);
+    if (status != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                      "scratch_consumed: could not open lock file, continuing without lock");
+        lock_fd = NULL;
+    }
+
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = totp_config;
+    cb.append_membership = append;
+    e.ts   = apr_time_now();
+    e.code = code;
+
+    status = check_n_update_file_helper(r, consumed_path, &e, sizeof(e),
+                                        cb_scratch_consumed, &cb,
+                                        lock_fd, totp_real_lock, totp_real_unlock, NULL);
+    if (lock_fd)
+        apr_file_close(lock_fd);
+    if (res)
+        *res = (int) cb.res;
+    if (APR_SUCCESS != status)
+        return false;   /* I/O failure: fail closed (cannot verify/persist) */
+    return true;
+}
+
+static bool
+is_scratch_consumed(request_rec *r, const char *user, totp_auth_config_rec *conf,
+                    totp_user_config *totp_config, unsigned int code)
+{
+    int res = 0;
+    /* read-only check: any failure -> fail closed (treat as consumed) */
+    if (!run_scratch_op(r, user, conf, totp_config, code, false, &res))
+        return true;
+    return (res != 0);
+}
+
+static bool
+consume_scratch_code(request_rec *r, const char *user, totp_auth_config_rec *conf,
+                     totp_user_config *totp_config, unsigned int code)
+{
+    int res = 0;
+    /* must return whether the consumed record was durably persisted; the
+     * caller refuses access if it was not. */
+    return run_scratch_op(r, user, conf, totp_config, code, true, &res);
+}
+
 /* Authentication Functions */
 
 static          authn_status
@@ -735,6 +814,12 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     }
     /* Scratch codes */
     else {
+        /* D4 (F4): deny a scratch code that has already been consumed */
+        if (is_scratch_consumed(r, user, conf, totp_config, user_code)) {
+            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                          "scratch code already consumed for user \"%s\"", user);
+            return AUTH_DENIED;
+        }
         for (i = 0; i < totp_config->scratch_codes_count; ++i) {
 
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
@@ -742,6 +827,17 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
 
             if (totp_config->scratch_codes[i] == user_code) {
                 if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
+                    /* D4 (F4): fail closed — a scratch grant is only valid once
+                     * its permanent consumed record was durably persisted. A
+                     * non-APR_SUCCESS consume (I/O failure, no state dir) denies
+                     * rather than leave the code reusable. */
+                    if (!consume_scratch_code(r, user, conf, totp_config, user_code)) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                      "scratch code for user \"%s\" could not be "
+                                      "recorded as consumed; access denied",
+                                      user);
+                        return AUTH_DENIED;
+                    }
                     if (is_session_cookie_available()) {
                         token =
                             generate_authn_token(r, timestamp, user_code,

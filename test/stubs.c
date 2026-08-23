@@ -34,11 +34,11 @@ apply_defaults(totp_user_config *cfg, bool srv_disallow_reuse,
 
 #ifndef TOTP_HAS_F4_FIX
 bool
-cb_check_scratch_consumed(unsigned int code, const unsigned int *consumed,
-                          unsigned int n)
+cb_scratch_consumed(const void *new_entry, const void *old_entry,
+                    totp_file_helper_cb_data *data)
 {
-    (void) code; (void) consumed; (void) n;
-    return false;
+    (void) new_entry; (void) old_entry; (void) data;
+    return false;   /* stub: cannot verify, denies everything -> red */
 }
 #endif
 

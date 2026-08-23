@@ -252,6 +252,30 @@ cb_rate_limit(const void *new, const void *old, totp_file_helper_cb_data *data)
     }
 }
 
+/* D4 (F4): scratch-code permanent consumption, no-eviction. Returns whether the
+ * entry is kept. Every old (pre-existing) entry is kept forever (returns true),
+ * so the permanent `.scratch-consumed` file never evicts a consumed code. A
+ * stored code matching the new one counts as consumed (res++). On the append
+ * decision (old==NULL), append only when the caller is a consume (append=true)
+ * AND the current code is not already stored (no duplicate), so a repeated
+ * consume never grows the bounded file. */
+bool
+cb_scratch_consumed(const void *new_entry, const void *old_entry,
+                    totp_file_helper_cb_data *data)
+{
+    const totp_scratch_entry *n = new_entry;
+    const totp_scratch_entry *o = old_entry;
+
+    if (o) {
+        if (n->code == o->code)
+            data->res++;   /* this exact scratch code was consumed before */
+        return true;       /* no-eviction: keep every old entry */
+    }
+    /* append-decision: consume() appends a not-yet-stored code; read-only
+     * check() never appends; re-consume of an already-stored code dedups. */
+    return data->append_membership && (data->res == 0);
+}
+
 totp_user_config *
 read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                       const char *user, const char *token_dir)
@@ -433,6 +457,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_finfo_t     target_finfo;
     apr_mmap_t     *target_mmap;
     apr_size_t      bytes_written;
+    apr_off_t       tmp_written = 0; /* bytes persisted into the tmp (0 = no-op) */
     apr_time_t      timestamp = *((apr_time_t *) entry);
     apr_size_t      entry_pos;
     apr_time_t      entry_time;
@@ -484,7 +509,12 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             apr_file_close(tmp_file);
             return status;
         }
-        if ((status =
+        if (target_finfo.size == 0) {
+            /* first-use empty file (no prior records): skip the mmap+scan
+             * (a 0-length mmap is an EINVAL/LATW error) and go straight to the
+             * append decision. */
+            apr_file_close(target_file);
+        } else if ((status =
              apr_mmap_create(&target_mmap, target_file, 0, target_finfo.size,
                              APR_MMAP_READ, pool)) != APR_SUCCESS) {
             log(log_ctx, TOTP_LOG_ERR, status,
@@ -494,47 +524,48 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
                 unlock_fn(lock_fd, lock_ctx);
             apr_file_close(tmp_file);
             return status;
-        }
+        } else {
+            apr_file_close(target_file);
 
-        apr_file_close(target_file);
+            file_data = target_mmap->mm;
+            for (entry_pos = 0; entry_pos < target_mmap->size;
+                 entry_pos += entry_size, file_data += entry_size) {
+                entry_time = *((apr_time_t *) file_data);
 
-        file_data = target_mmap->mm;
-        for (entry_pos = 0; entry_pos < target_mmap->size;
-             entry_pos += entry_size, file_data += entry_size) {
-            entry_time = *((apr_time_t *) file_data);
-
-            if (timestamp >= entry_time) {
-                if ((*cb_check) (entry, file_data, cb_data)) {
-                    log(log_ctx, TOTP_LOG_DEBUG, 0,
-                        "totp_update_file_helper: entry %ld is kept, cb_data->res = %u",
-                        entry_time, cb_data->res);
-                    bytes_written = entry_size;
-                    if (((status =
-                          apr_file_write(tmp_file, file_data,
-                                         &bytes_written)) != APR_SUCCESS)
-                        || (bytes_written != entry_size)) {
-                        log(log_ctx, TOTP_LOG_ERR, status,
-                            "totp_update_file_helper: could not write to temporary file \"%s\"",
-                            tmp_filepath);
-                        if (lock_fd && unlock_fn)
-                            unlock_fn(lock_fd, lock_ctx);
-                        apr_mmap_delete(target_mmap);
-                        apr_file_close(tmp_file);
-                        return status;
+                if (timestamp >= entry_time) {
+                    if ((*cb_check) (entry, file_data, cb_data)) {
+                        log(log_ctx, TOTP_LOG_DEBUG, 0,
+                            "totp_update_file_helper: entry %ld is kept, cb_data->res = %u",
+                            entry_time, cb_data->res);
+                        bytes_written = entry_size;
+                        if (((status =
+                              apr_file_write(tmp_file, file_data,
+                                             &bytes_written)) != APR_SUCCESS)
+                            || (bytes_written != entry_size)) {
+                            log(log_ctx, TOTP_LOG_ERR, status,
+                                "totp_update_file_helper: could not write to temporary file \"%s\"",
+                                tmp_filepath);
+                            if (lock_fd && unlock_fn)
+                                unlock_fn(lock_fd, lock_ctx);
+                            apr_mmap_delete(target_mmap);
+                            apr_file_close(tmp_file);
+                            return status;
+                        }
+                        tmp_written += bytes_written;
+                    } else {
+                        log(log_ctx, TOTP_LOG_DEBUG, 0,
+                            "totp_update_file_helper: entry %ld is NOT kept, cb_data->res = %u",
+                            entry_time, cb_data->res);
                     }
                 } else {
                     log(log_ctx, TOTP_LOG_DEBUG, 0,
-                        "totp_update_file_helper: entry %ld is NOT kept, cb_data->res = %u",
-                        entry_time, cb_data->res);
+                        "totp_update_file_helper: entry %ld is in the future and will be dropped",
+                        entry_time);
                 }
-            } else {
-                log(log_ctx, TOTP_LOG_DEBUG, 0,
-                    "totp_update_file_helper: entry %ld is in the future and will be dropped",
-                    entry_time);
             }
-        }
 
-        apr_mmap_delete(target_mmap);
+            apr_mmap_delete(target_mmap);
+        }
     }
 
     if ((*cb_check) (entry, NULL, cb_data)) {
@@ -553,6 +584,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             apr_file_close(tmp_file);
             return status;
         }
+        tmp_written += bytes_written;
     } else {
         log(log_ctx, TOTP_LOG_DEBUG, 0,
             "totp_update_file_helper: NOT adding new entry %ld, cb_data->res = %u",
@@ -560,6 +592,31 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     }
 
     apr_file_close(tmp_file);
+
+    if (tmp_written == 0) {
+        /* nothing was persisted (pure read-only check on a missing or empty
+         * file): drop the empty tmp and return without touching the target, so
+         * an `is_scratch_consumed` first-use check never creates/pollutes the
+         * state dir. */
+        apr_file_remove(tmp_filepath, pool);
+        if (lock_fd && unlock_fn)
+            unlock_fn(lock_fd, lock_ctx);
+        return APR_SUCCESS;
+    }
+
+    /* D4 (F4): read-only scratch membership check (!append) that found the
+     * code already stored (res>0): the existing file already holds every one of
+     * its records (nothing new to append, nothing evicted), so the tmp is a
+     * byte-identical copy. Drop it and return WITHOUT rewriting+renaming over
+     * the target — the check is truly read-only. Only the append path
+     * (append=true) legitimately rewrites. */
+    if (cb_check == cb_scratch_consumed && cb_data->append_membership == false
+        && cb_data->res > 0) {
+        apr_file_remove(tmp_filepath, pool);
+        if (lock_fd && unlock_fn)
+            unlock_fn(lock_fd, lock_ctx);
+        return APR_SUCCESS;
+    }
 
     status = apr_file_rename(tmp_filepath, filepath, pool);
     if (APR_SUCCESS != status) {

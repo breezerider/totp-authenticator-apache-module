@@ -116,6 +116,8 @@ AuthBasicProvider "totp"
 Require valid-user 
 TOTPAuthTokenDir "/path/to/google_autheticator" # must readable to user running Apache service
 TOTPAuthStateDir "/path/to/state" # must readable and writable to user running Apache service
+# consumed scratch codes persist in <stateDir>/<user>.scratch-consumed,
+# TOTPAuthExpires-independent, never cleaned, bounded ~160 B/user (10 x 16 B)
 TOTPAuthExpires 360 # optional, default 3600
 TOTPAuthDisallowReuse on # optional, default on; off lets per-user DISALLOW_REUSE take effect
 TOTPAuthRateLimitDefault 5 300 # optional, default 5 300; '0 0' disables the server floor
