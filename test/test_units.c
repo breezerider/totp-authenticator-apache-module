@@ -538,17 +538,23 @@ F5_redact_secret(abts_suite *suite)
 }
 
 static void
-F6_session_value_case(abts_case *tc, void *data)
+F6_session_id_case(abts_case *tc, void *data)
 {
-    const char *raw = "123456"; /* stub returns this -> output==raw -> red */
     (void) data;
-    ABTS_TRUE(tc, strcmp(session_stored_value(p, raw), raw) != 0);
+    /* contract [auto] totp_generate_session_id: >=16 bytes opaque, differs */
+    const char *a = totp_generate_session_id(p);
+    const char *b = totp_generate_session_id(p);
+    ABTS_TRUE(tc, a != NULL && b != NULL);
+    ABTS_TRUE(tc, strlen(a) >= 16);           /* base32(16)=26, >=16 entropy */
+    ABTS_TRUE(tc, strcmp(a, b) != 0);         /* two calls differ */
+    /* the cookie-borne id carries no raw code bytes */
+    ABTS_TRUE(tc, strstr(a, "123456") == NULL);
 }
 abts_suite *
-F6_session_value(abts_suite *suite)
+F6_session_id(abts_suite *suite)
 {
-    suite = abts_add_suite(suite, "F6_session_value");
-    abts_run_test(suite, F6_session_value_case, NULL);
+    suite = abts_add_suite(suite, "F6_session_id");
+    abts_run_test(suite, F6_session_id_case, NULL);
     return suite;
 }
 

@@ -34,6 +34,9 @@
 #include "http_core.h"          /* for ap_auth_name */
 #include "http_request.h"
 
+#include "ap_socache.h"         /* for the socache provider vtable */
+#include "ap_provider.h"        /* for ap_lookup_provider */
+
 #include "apr_general.h"
 #include "apr_time.h"           /* for apr_time_t */
 #include "apr_lib.h"            /* for apr_isalnum, apr_isdigit */
@@ -68,6 +71,11 @@ static APR_OPTIONAL_FN_TYPE(ap_session_load) *ap_session_load_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_get)  *ap_session_get_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
 
+/* D6/F6: server-side session cache (ap_socache provider), resolved once at
+ * post_config and reused by request handlers. */
+static ap_socache_provider_t *totp_session_provider = NULL;
+static ap_socache_instance_t *totp_session_instance   = NULL;
+
 /* Helper functions */
 
 /* Module configuration */
@@ -77,18 +85,30 @@ typedef struct {
     char           *stateDir;
     apr_time_t      expires;
     bool            disallow_reuse_default;
+    char           *session_cache_provider;
 } totp_auth_config_rec;
 
 static void    *
 create_authn_totp_config(apr_pool_t *p, char *d)
 {
+    (void) d;
     totp_auth_config_rec *conf = apr_palloc(p, sizeof(*conf));
     conf->tokenDir = NULL;
     conf->stateDir = NULL;
     conf->expires  = 3600; /* one hour */
     conf->disallow_reuse_default = true;
+    conf->session_cache_provider = "shmcb";
 
     return conf;
+}
+
+static void    *
+create_authn_totp_server_config(apr_pool_t *p, server_rec *s)
+{
+    (void) s;
+    /* Same struct reused as the server (RSRC_CONF) config for the socache
+     * provider directive; defaults carry the per-dir values that matter. */
+    return create_authn_totp_config(p, NULL);
 }
 
 static const char *
@@ -134,6 +154,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, disallow_reuse_default),
                   OR_AUTHCFG,
                   "TOTPAuthDisallowReuse on|off (default on)"),
+    AP_INIT_TAKE1("TOTPAuthSessionCache", ap_set_string_slot,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, session_cache_provider),
+                  RSRC_CONF,
+                  "socache provider module (default shmcb)"),
     {NULL}
 };
 
@@ -252,28 +276,59 @@ is_session_cookie_available()
 }
 
 /**
-  * \brief set_session_auth Store username, TOTP password and authentication token to the session cookie
+  * \brief set_session_auth Store username, TOTP password and authentication
+  *        token server-side; the cookie carries only the opaque session ID.
   * \param r Request
   * \param user Pointer to string containing the username
   * \param password Pointer to string containing the password
   * \param token Pointer to string containing the authentication token
- **/
+  **/
 static void
 set_session_auth(request_rec *r, const char *user, const char *password,
                  const char *token)
 {
     const char     *authname = ap_auth_name(r);
+    totp_auth_config_rec *conf =
+        ap_get_module_config(r->per_dir_config, &authn_totp_module);
+    const char     *sid;
+    const char     *serial;
+    apr_size_t      plen;
+    apr_status_t    status;
+    apr_time_t      now = apr_time_now();
     session_rec    *z = NULL;
 
+    if (!totp_session_provider || !totp_session_instance)
+        return;
+
+    /* opaque random session id: the socache key and the cookie value */
+    sid = totp_generate_session_id(r->pool);
+    if (!sid)
+        return;
+
+    /* module-local serialization of the auth data held server-side */
+    serial = apr_pstrcat(r->pool, user, "|", password, "|", token, NULL);
+    if (!serial)
+        return;
+    plen = (apr_size_t) strlen(serial);
+
     ap_session_load_fn(r, &z);
+    if (!z)
+        return;
+
+    /* store the payload under the sid, expiring with conf->expires */
+    status = totp_session_provider->store(totp_session_instance, r->server,
+                                          (const unsigned char *) sid,
+                                          (unsigned int) strlen(sid),
+                                          now + apr_time_from_sec(conf->expires),
+                                          (unsigned char *) serial, plen,
+                                          r->pool);
+    if (status != APR_SUCCESS)
+        return;
+
+    /* cookie carries only the opaque sid under a single key */
     ap_session_set_fn(r, z,
-                      apr_pstrcat(r->pool, authname, "-" MOD_SESSION_USER, NULL),
-                      user);
-    ap_session_set_fn(r, z,
-                      apr_pstrcat(r->pool, authname, "-" MOD_SESSION_PW, NULL),
-                      password);
-    ap_session_set_fn(r, z, apr_pstrcat(r->pool, authname, "-totp-token", NULL),
-                      token);
+                      apr_psprintf(r->pool, "%s-tot-session-id", authname),
+                      sid);
 }
 
 /**
@@ -289,23 +344,60 @@ get_session_auth(request_rec *r, const char **user, const char **password,
 {
     const char     *authname = ap_auth_name(r);
     session_rec    *z = NULL;
+    const char     *sid = NULL;
+    unsigned char   buf[4096];
+    unsigned int    datalen = sizeof(buf);
+    apr_status_t    status;
+    const char     *end;
+    char           *serial;
+
+    if (user) *user = NULL;
+    if (password) *password = NULL;
+    if (token) *token = NULL;
 
     ap_session_load_fn(r, &z);
+    if (!z)
+        return;
 
-    if (user) {
-        ap_session_get_fn(r, z,
-                          apr_pstrcat(r->pool, authname, "-" MOD_SESSION_USER, NULL),
-                          user);
+    ap_session_get_fn(r, z,
+                      apr_psprintf(r->pool, "%s-tot-session-id", authname),
+                      &sid);
+    if (!sid || !*sid)
+        return;
+
+    if (!totp_session_provider || !totp_session_instance)
+        return;
+
+    status = totp_session_provider->retrieve(totp_session_instance, r->server,
+                                             (const unsigned char *) sid,
+                                             (unsigned int) strlen(sid),
+                                             buf, &datalen, r->pool);
+    if (status != APR_SUCCESS)
+        return;
+
+    /* refuse a truncated/oversized payload: datalen == sizeof(buf) means
+     * retrieve hit the cap, so a bare-buffer allocation would run one byte
+     * past the terminator and silently drop the tail. */
+    if (datalen >= sizeof(buf))
+        return;
+
+    /* terminate the serialized payload read back from socache */
+    serial = apr_pmemdup(r->pool, buf, datalen);
+    serial[datalen] = '\0';
+
+    /* deserialize user|password|token */
+    end = strchr(serial, '|');
+    if (end && user) {
+        *user = apr_pstrndup(r->pool, serial, (apr_size_t)(end - serial));
+        serial = (char *) end + 1;
     }
-    if (password) {
-        ap_session_get_fn(r, z,
-                          apr_pstrcat(r->pool, authname, "-" MOD_SESSION_PW, NULL),
-                          password);
+    end = serial ? strchr(serial, '|') : NULL;
+    if (end && password) {
+        *password = apr_pstrndup(r->pool, serial, (size_t)(end - serial));
+        serial = (char *) end + 1;
     }
-    if (token) {
-        ap_session_get_fn(r, z, apr_pstrcat(r->pool, authname, "-totp-token", NULL),
-                          token);
-    }
+    if (serial && *serial && token)
+        *token = apr_pstrdup(r->pool, serial);
 
     /* set the user, even though the user is unauthenticated at this point */
     if (user && *user) {
@@ -313,9 +405,8 @@ get_session_auth(request_rec *r, const char **user, const char **password,
     }
 
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "get_session_auth: " MOD_SESSION_USER " \"%s\", "
-                  "password <redacted>, token <redacted>",
-                  user ? *user : "<null>");
+                  "get_session_auth: user \"%s\", password <redacted>, "
+                  "token <redacted>", user && *user ? *user : "<null>");
 }
 
 /* Authentication Helpers: Disallow TOTP Code Reuse */
@@ -771,10 +862,25 @@ authn_totp_check_authn(request_rec *r)
     return DECLINED;
 }
 
+static server_rec *totp_session_server = NULL;
+
+static apr_status_t
+totp_socache_cleanup(void *data)
+{
+    (void) data;
+    if (totp_session_provider && totp_session_instance)
+        totp_session_provider->destroy(totp_session_instance,
+                                       totp_session_server);
+    return APR_SUCCESS;
+}
+
 static int
 authn_totp_post_config(apr_pool_t *pconf, apr_pool_t *plog,
                        apr_pool_t *ptemp, server_rec *s)
 {
+    totp_auth_config_rec *conf =
+        ap_get_module_config(s->module_config, &authn_totp_module);
+    const char *err;
 
     if (!is_session_cookie_available()) {
         ap_session_load_fn = APR_RETRIEVE_OPTIONAL_FN(ap_session_load);
@@ -787,6 +893,41 @@ authn_totp_post_config(apr_pool_t *pconf, apr_pool_t *plog,
                          "Failed to load mod_session: TOTP authentication will not be persistent");
         }
     }
+
+    /* D6/R5: resolve + create + init the socache provider; refuse to start on
+     * any failure (provider not loaded, create/init error) — no fallback. */
+    totp_session_provider =
+        ap_lookup_provider(AP_SOCACHE_PROVIDER_GROUP,
+                           conf->session_cache_provider,
+                           AP_SOCACHE_PROVIDER_VERSION);
+    if (!totp_session_provider) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                     "TOTPAuthSessionCache: provider '%s' not found — load "
+                     "mod_socache_%s_module", conf->session_cache_provider,
+                     conf->session_cache_provider);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    err = totp_session_provider->create(&totp_session_instance, NULL,
+                                        ptemp, pconf);
+    if (err != NULL) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                     "TOTPAuthSessionCache: create(%s) failed: %s",
+                     conf->session_cache_provider, err);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    if (totp_session_provider->init(totp_session_instance, "totp-sess",
+                                    NULL, s, pconf) != APR_SUCCESS) {
+        ap_log_error(APLOG_MARK, APLOG_ERR, 0, NULL,
+                     "TOTPAuthSessionCache: init(%s) failed",
+                     conf->session_cache_provider);
+        return HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    totp_session_server = s;
+    apr_pool_cleanup_register(pconf, totp_session_instance,
+                              totp_socache_cleanup, apr_pool_cleanup_null);
 
     return OK;
 }
@@ -813,7 +954,7 @@ AP_DECLARE_MODULE(authn_totp) = {
     STANDARD20_MODULE_STUFF,
     create_authn_totp_config,   /* dir config creater */
     NULL,                       /* dir merger --- default is to override */
-    NULL,                       /* server config */
+    create_authn_totp_server_config, /* server config */
     NULL,                       /* merge server config */
     authn_totp_cmds,            /* command apr_table_t */
     register_hooks              /* register hooks */

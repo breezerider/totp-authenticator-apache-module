@@ -37,7 +37,7 @@ abts_suite *F2_token_expired(abts_suite *suite);
 abts_suite *F3_rating_limit_default(abts_suite *suite);
 abts_suite *F4_scratch_consumed(abts_suite *suite);
 abts_suite *F5_redact_secret(abts_suite *suite);
-abts_suite *F6_session_value(abts_suite *suite);
+abts_suite *F6_session_id(abts_suite *suite);
 abts_suite *F7_disallow_reuse_default(abts_suite *suite);
 abts_suite *F8_ct_memcmp(abts_suite *suite);
 
@@ -58,7 +58,7 @@ const struct testlist {
     {F3_rating_limit_default},
     {F4_scratch_consumed},
     {F5_redact_secret},
-    {F6_session_value},
+    {F6_session_id},
     {F7_disallow_reuse_default},
     {F8_ct_memcmp}
 };

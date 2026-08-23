@@ -12,10 +12,26 @@
 #include "apr_mmap.h"           /* for apr_mmap_t */
 #include "apr_encode.h"         /* for apr_pdecode_base32 */
 #include "apr_sha1.h"           /* for APR_SHA1_DIGESTSIZE */
+#include "apr_general.h"        /* for apr_generate_random_bytes */
 
 #define max(a,b)      (((a) > (b)) ? (a) : (b))
 #define min(a,b)      (((a) < (b)) ? (a) : (b))
 #define TOTP_LINE_MAX 8192   /* replaces httpd MAX_STRING_LEN (HUGE_STRING_LEN 8192) */
+
+/* F6 (session cookie content hardening): opaque server-side session handle. */
+#define TOTP_SESSION_ID_BYTES 16
+
+const char *
+totp_generate_session_id(apr_pool_t *pool)
+{
+    unsigned char raw[TOTP_SESSION_ID_BYTES];
+    if (apr_generate_random_bytes(raw, sizeof(raw)) != APR_SUCCESS)
+        return NULL;
+    /* base32-encode 16 raw bytes -> 26-char NUL-free, cookie-safe string.
+     * R7: encoding avoids NUL truncation inside httpd's string-aware layers. */
+    return apr_pencode_base32_binary(pool, raw, sizeof(raw),
+                                     APR_ENCODE_NOPADDING, NULL);
+}
 
 bool
 is_digit_str(const char *val)

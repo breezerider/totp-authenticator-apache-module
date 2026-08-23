@@ -61,6 +61,29 @@ green G1..G9 suites pass and a predeclared expected-fail subset (F1..F7, the
 not-yet-fixed audit findings) is allowed to fail — exit 0 only if nothing
 outside that set fails.
 
+### Session persistence (server-side socache)
+
+When the session-cookie path is enabled (`Session In` + `SessionCookieName`),
+the module stores the authenticated session state **server-side** in an
+[`ap_socache`](https://httpd.apache.org/docs/current/mod/mod_socache.html)
+cache rather than in the browser cookie. The cookie carries only an opaque
+session ID.
+
+- **Required `LoadModule`**: the socache provider module matching the
+  `TOTPAuthSessionCache` value must be loaded. The module **refuses to start**
+  (`HTTP_INTERNAL_SERVER_ERROR` + an error log line naming the provider) if it
+  is not.
+- **Directive** (server level, default `shmcb`):
+  ```
+  LoadModule socache_shmcb_module /usr/lib64/apache2/mod_socache_shmcb.so
+  TOTPAuthSessionCache shmcb
+  ```
+  Set a different provider + `LoadModule mod_socache_<provider>_module` to
+  switch.
+- **On restart**: the socache is re-populated from its backing store if it
+  persisted (e.g. shmcb's file); if the file is absent, sessions are lost and
+  users re-authenticate — acceptable.
+
 The full HTTP integration suite boots an isolated Apache on the test port and
 covers 7 green (401 invalid / tamper / no-creds, 2xx valid TOTP / scratch /
 cookie) plus 4 red-TODO (F2 expiry, F4 scratch-reuse, F7 noreuse-replay, F5
@@ -119,6 +142,11 @@ apachectl restart
 ```
 
 ## Troubleshooting
+
+If you get an `HTTP_INTERNAL_SERVER_ERROR` at startup with a log line naming
+`TOTPAuthSessionCache`, the configured socache provider module is not loaded
+(`LoadModule socache_<provider>_module ...`). Load it (or the default
+`mod_socache_shmcb`) and the module starts normally.
 
 Obviously, check your Apache log file. Debug logging historically exposed
 credentials (shared secrets, TOTP codes, session tokens, passwords); the module

@@ -16,7 +16,7 @@ void            apply_defaults(totp_user_config *cfg, bool srv_disallow_reuse,
 bool            cb_check_scratch_consumed(unsigned int code,
                                           const unsigned int *consumed,
                                           unsigned int n);
-const char     *session_stored_value(apr_pool_t *p, const char *raw);
+const char     *totp_generate_session_id(apr_pool_t *pool);
 int             ct_memcmp(const char *a, const char *b, size_t n);
 
 #endif /* TOTP_TEST_FIX_H */

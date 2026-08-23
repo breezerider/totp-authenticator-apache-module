@@ -89,6 +89,13 @@ const char     *totp_redact_secret(apr_pool_t *pool, const unsigned char *key,
 const char     *totp_redact_code(apr_pool_t *pool, unsigned int code);
 const char     *totp_redact_token(apr_pool_t *pool, const char *token);
 
+/* F6 (session cookie content hardening): opaque server-side session handle.
+ * Defined here so the F6 stub in test/stubs.c drops out and the F6 unit suite
+ * exercises the real implementations. */
+#define TOTP_HAS_F6_FIX
+
+const char     *totp_generate_session_id(apr_pool_t *pool);
+
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,

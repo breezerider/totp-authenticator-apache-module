@@ -8,6 +8,9 @@ LoadModule authn_totp_module @serverroot@/../build/mod_authn_totp.so
 LoadModule session_module /usr/lib64/apache2-prefork/mod_session.so
 LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.so
 
+# D6/F6: server-side session cache provider (socache). RSRC_CONF, server level.
+TOTPAuthSessionCache shmcb
+
 <Directory "@serverroot@/htdocs/protected">
     AuthType Basic
     AuthName "TOTP test-protected area"

@@ -44,10 +44,10 @@ cb_check_scratch_consumed(unsigned int code, const unsigned int *consumed,
 
 #ifndef TOTP_HAS_F6_FIX
 const char *
-session_stored_value(apr_pool_t *p, const char *raw)
+totp_generate_session_id(apr_pool_t *pool)
 {
-    (void) p; (void) raw;
-    return "123456";
+    (void) pool;
+    return "12345678"; /* not >=16 bytes, no real entropy -> red */
 }
 #endif
 
