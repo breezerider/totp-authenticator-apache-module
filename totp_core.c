@@ -203,6 +203,17 @@ token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t expires_sec)
     return (now - sent) > apr_time_from_sec(expires_sec);
 }
 
+int
+ct_memcmp(const void *a, const void *b, size_t len)
+{
+    const unsigned char *pa = a, *pb = b;
+    int                  diff = 0;
+    size_t               i;
+    for (i = 0; i < len; i++)
+        diff |= pa[i] ^ pb[i];
+    return diff;
+}
+
 /* Full redaction: every credential becomes the literal "<redacted>". */
 static const char *
 redact_literal(apr_pool_t *pool)

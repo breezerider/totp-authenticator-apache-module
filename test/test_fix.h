@@ -17,6 +17,5 @@ bool            cb_check_scratch_consumed(unsigned int code,
                                           const unsigned int *consumed,
                                           unsigned int n);
 const char     *totp_generate_session_id(apr_pool_t *pool);
-int             ct_memcmp(const char *a, const char *b, size_t n);
 
 #endif /* TOTP_TEST_FIX_H */

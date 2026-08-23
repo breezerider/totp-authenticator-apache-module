@@ -399,11 +399,6 @@ get_session_auth(request_rec *r, const char **user, const char **password,
     if (serial && *serial && token)
         *token = apr_pstrdup(r->pool, serial);
 
-    /* set the user, even though the user is unauthenticated at this point */
-    if (user && *user) {
-        r->user = (char *) *user;
-    }
-
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                   "get_session_auth: user \"%s\", password <redacted>, "
                   "token <redacted>", user && *user ? *user : "<null>");
@@ -827,7 +822,7 @@ authn_totp_check_authn(request_rec *r)
                 generate_token_hash(r->pool, sent_timestamp, sent_totp_code,
                                     totp_config);
 
-            if (0 == memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE)) {
+            if (0 == ct_memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE)) {
                 apr_time_t now = apr_time_now();
                 /* server-side session expiry: the cookie's embedded timestamp is
                  * attacker-controlled; trust only wall-clock. A fresh cookie within
@@ -842,6 +837,7 @@ authn_totp_check_authn(request_rec *r)
                 }
                 if(verify_totp_code(r, sent_timestamp, sent_user, totp_config,
                                     sent_totp_code, now)) {
+                    if (sent_user) r->user = (char *) sent_user;   /* F10 */
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                                 "authn_totp_check_authn: access granted to user \"%s\"",
                                 sent_user);

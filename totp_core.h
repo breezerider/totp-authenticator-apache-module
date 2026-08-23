@@ -79,6 +79,12 @@ bool            token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t exp
  * F2 stub so the F2 unit suite exercises this real implementation. */
 #define TOTP_HAS_F2_FIX
 
+/* Constant-time byte compare (F8). XOR-accumulates across all `len` bytes;
+ * runs in O(len) on every input (no early return on first mismatch). Returns
+ * 0 iff buffers equal, non-zero otherwise. */
+int  ct_memcmp(const void *a, const void *b, size_t len);
+#define TOTP_HAS_F8_FIX
+
 /* F5 (secret & log hygiene): full redaction helpers. Defined here so the F5
  * stub in test/stubs.c drops out and the F5 unit suite exercises the real
  * implementations. */

@@ -578,12 +578,14 @@ F7_disallow_reuse_default(abts_suite *suite)
 static void
 F8_ct_memcmp_case(abts_case *tc, void *data)
 {
-    unsigned char a[20], b[20];
+    unsigned char a[20], b[20], c[20];
     (void) data;
     memset(a, 0x5a, sizeof(a));
-    memset(b, 0x5b, sizeof(b));
-    ABTS_TRUE(tc, ct_memcmp((const char *) a, (const char *) a, 20) == 0);
-    ABTS_TRUE(tc, ct_memcmp((const char *) a, (const char *) b, 20) != 0);
+    memset(b, 0x5a, sizeof(b)); b[0] = 0x5b;    /* only byte 0 differs       */
+    memset(c, 0x5a, sizeof(c)); c[19] = 0x5b;    /* only last byte (19) differs */
+    ABTS_TRUE(tc, ct_memcmp(a, a, 20) == 0);              /* ACC-1 equal -> 0       */
+    ABTS_TRUE(tc, ct_memcmp(a, b, 20) != 0);               /* ACC-2 first byte diff  */
+    ABTS_TRUE(tc, ct_memcmp(a, c, 20) != 0);               /* ACC-3 last byte diff   */
 }
 abts_suite *
 F8_ct_memcmp(abts_suite *suite)
