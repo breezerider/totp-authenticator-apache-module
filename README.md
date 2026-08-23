@@ -145,6 +145,33 @@ apachectl configtest
 apachectl restart
 ```
 
+## Upgrade / breaking changes
+
+This release changes two server defaults. Existing deployments are affected on
+upgrade:
+
+- **`TOTPAuthDisallowReuse` now defaults to `on`.** Previously the module only
+  blocked same-code replay when a user's token file carried `DISALLOW_REUSE`.
+  Now the server default is to reject replay *for every user* unless opted out.
+  - Replay of a valid TOTP code inside the window is now blocked by default
+    (same code twice -> the second use is rejected). That is the intended
+    hardening.
+  - A user whose token file already sets `DISALLOW_REUSE` is unaffected in
+    behaviour, but the server now emits a **redundant warning** log line
+    (`DISALLOW_REUSE ignored: TOTPAuthDisallowReuse on`) for that user. It is
+    harmless; silence it by removing the per-user line.
+  - To restore the old behaviour for a directory (allow replay, honour per-user
+    `DISALLOW_REUSE`), set `TOTPAuthDisallowReuse off` there.
+
+- **`TOTPAuthRateLimitDefault` now defaults to `5 300`.** The module throttles
+  a user after 5 failed attempts in 300 seconds. The directive `0 0` disables
+  the server-level floor entirely.
+
+- **`TOTPExpires` is renamed to `TOTPAuthExpires`.** The old name is no longer
+  recognised: `apachectl configtest` fails with an unknown-directive error while
+  any config still uses `TOTPExpires`. Rename the directive in existing configs.
+  The new name follows the `TOTPAuth*` prefix used by the other directives.
+
 ## Troubleshooting
 
 If you get an `HTTP_INTERNAL_SERVER_ERROR` at startup with a log line naming

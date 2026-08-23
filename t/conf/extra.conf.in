@@ -70,6 +70,25 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
+# Disallow-reuse opt-out Directory for D3 (F7): TOTPAuthDisallowReuse off
+# lets a user explicitly allow replay within the window. Kept separate from
+# the default-on /protected/ so the off-opt-out AC stays honest.
+<Directory "@serverroot@/htdocs/protected/reuseoff">
+    AuthType Basic
+    AuthName "TOTP test reuse-off area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse off
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
 # Short-expiry Directory for R02 (session cookie replay after expiry).
 # Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
 <Directory "@serverroot@/htdocs/protected/shortexpiry">
