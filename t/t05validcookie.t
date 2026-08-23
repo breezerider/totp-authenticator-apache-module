@@ -15,11 +15,16 @@ plan tests => 2;
 
 my $code = TOTP::code(undef, int(time() / 30));
 
+# Dedicated `cookiefresh` fixture: the suite runs serially inside ONE 30-second
+# TOTP window sharing t/state/. Under server-wide TOTPAuthDisallowReuse On, a
+# `testuser` already consumed by an earlier test would be replay-rejected and
+# no session cookie would be issued. A dedicated user keeps "first Basic with
+# a fresh code sets a cookie" honest.
 # obtain a session cookie via a successful Basic login
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua    = Apache::TestRequest::user_agent();
 my $first = GET '/protected/',
-    username => 'testuser',
+    username => 'cookiefresh',
     password => $code;
 ok $first->code == 200, "first Basic auth with valid TOTP -> 200";
 

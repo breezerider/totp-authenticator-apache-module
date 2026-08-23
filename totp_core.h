@@ -8,11 +8,13 @@
 #include <stdarg.h>
 #include "apr_time.h"
 #include "apr_pools.h"
+#include "apr_file_io.h"
 
 typedef struct {
     const char     *shared_key;
     apr_size_t      shared_key_len;
     bool            disallow_reuse;
+    bool            disallow_reuse_set;   /* D3-owner field; D1 backfills, read-only here */
     unsigned char   window_size;
     unsigned int    rate_limit_count;
     apr_time_t      rate_limit_seconds;
@@ -43,19 +45,12 @@ typedef void (*totp_log_fn)(void *log_ctx, int level, apr_status_t status,
 #define TOTP_LOG_ERR    3
 #define TOTP_LOG_DEBUG  7
 
-/* Optional lock hook seam (additive, NULL-safe). When set, its acquire is
- * called once before the first target read in check_n_update_file_helper_pure,
- * the lock is held across the temporary-file rename, and release is called
- * exactly once on every path that frees the temp file. Default (no hook)
- * preserves the historical no-lock behavior. */
-typedef void *(*totp_lock_acquire_fn)(const char *filepath, void *ctx);
-typedef void  (*totp_lock_release_fn)(void *lock, void *ctx);
-typedef struct {
-    totp_lock_acquire_fn acquire;
-    totp_lock_release_fn release;
-    void                *ctx;
-} totp_lock_hooks;
-totp_lock_hooks totp_core_set_lock_hooks(totp_lock_hooks h);  /* returns old */
+/* fd-based lock seam (D1/R1). The caller opens the per-user `.lock`
+ * file, passes its fd as `lock_fd`; lock_fn applies the lock, unlock_fn
+ * releases it. NULL `lock_fd` (or NULL fn) preserves the historical no-lock
+ * behavior. */
+typedef apr_status_t (*totp_lock_fn)(apr_file_t *fd, int mode, void *ctx);
+typedef apr_status_t (*totp_unlock_fn)(apr_file_t *fd, void *ctx);
 
 /* 9 pure statics, promoted */
 bool            is_digit_str(const char *val);
@@ -92,7 +87,11 @@ apr_status_t    check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn lo
                                                 void *log_ctx, const char *filepath,
                                                 const void *entry, apr_size_t entry_size,
                                                 totp_file_helper_cb cb_check,
-                                                totp_file_helper_cb_data *cb_data);
+                                                totp_file_helper_cb_data *cb_data,
+                                                apr_file_t *lock_fd,
+                                                totp_lock_fn lock_fn,
+                                                totp_unlock_fn unlock_fn,
+                                                void *lock_ctx);
 const char     *generate_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                                           apr_time_t timestamp, unsigned int totp_code,
                                           const totp_user_config *cfg);

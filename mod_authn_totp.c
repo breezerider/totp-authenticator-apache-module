@@ -78,6 +78,7 @@ typedef struct {
     char           *tokenDir;
     char           *stateDir;
     apr_time_t      expires;
+    bool            disallow_reuse_default;
 } totp_auth_config_rec;
 
 static void    *
@@ -87,6 +88,7 @@ create_authn_totp_config(apr_pool_t *p, char *d)
     conf->tokenDir = NULL;
     conf->stateDir = NULL;
     conf->expires  = 3600; /* one hour */
+    conf->disallow_reuse_default = true;
 
     return conf;
 }
@@ -103,6 +105,20 @@ set_totp_auth_config_int(cmd_parms *cmd, void *offset, const char *value)
 	return ap_set_int_slot(cmd, offset, value);
 }
 
+static const char *
+set_totp_auth_config_disallow_reuse(cmd_parms *cmd, void *offset,
+                                    const char *value)
+{
+    bool *flag = (bool *) ((char *) offset + (long) cmd->info);
+    if (apr_strnatcasecmp(value, "on") == 0)
+        *flag = true;
+    else if (apr_strnatcasecmp(value, "off") == 0)
+        *flag = false;
+    else
+        return "TOTPAuthDisallowReuse: expected on/off";
+    return NULL;
+}
+
 static const command_rec authn_totp_cmds[] = {
     AP_INIT_TAKE1("TOTPAuthTokenDir", set_totp_auth_config_path,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, tokenDir),
@@ -116,6 +132,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, expires),
                   OR_AUTHCFG,
                   "Expiry time (in seconds) for TOTP authentication token"),
+    AP_INIT_TAKE1("TOTPAuthDisallowReuse", set_totp_auth_config_disallow_reuse,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, disallow_reuse_default),
+                  OR_AUTHCFG,
+                  "TOTPAuthDisallowReuse on|off (default on)"),
     {NULL}
 };
 
@@ -158,19 +178,33 @@ get_user_config(request_rec *r, const char *user)
     return read_user_config(r, user, conf->tokenDir);
 }
 
+/* fd-based lock impls (D1): open/close of the per-user `.lock` file lives in
+ * the wrapper; these only apply/release apr_file_lock on the supplied fd. */
+static apr_status_t
+totp_real_lock(apr_file_t *fd, int mode, void *ctx)
+{ (void) ctx; return apr_file_lock(fd, mode); }
+static apr_status_t
+totp_real_unlock(apr_file_t *fd, void *ctx)
+{ (void) ctx; return apr_file_unlock(fd); }
+
 /**
   * \brief check_n_update_file_helper Update file entries and apend new entry
   * \note Thin wrapper: pure logic lives in check_n_update_file_helper_pure (totp_core).
+  * The caller passes an already-open per-user `.lock` fd + fd-based lock fns;
+  * NULL lock_fd disables locking (historical no-lock fallback).
  **/
 static          apr_status_t
 check_n_update_file_helper(request_rec *r, const char *filepath,
                            const void *entry, apr_size_t entry_size,
                            totp_file_helper_cb cb_check,
-                           totp_file_helper_cb_data *cb_data)
+                           totp_file_helper_cb_data *cb_data,
+                           apr_file_t *lock_fd, totp_lock_fn lock_fn,
+                           totp_unlock_fn unlock_fn, void *lock_ctx)
 {
     return check_n_update_file_helper_pure(r->pool, totp_log_apache, r,
                                            filepath, entry, entry_size,
-                                           cb_check, cb_data);
+                                           cb_check, cb_data,
+                                           lock_fd, lock_fn, unlock_fn, lock_ctx);
 }
 
 /* Authentication Helpers: Toekn Authentication */
@@ -308,6 +342,7 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     totp_login_rec  login_data;
     apr_status_t    status;
     totp_file_helper_cb_data cb_data;
+    apr_file_t     *lock_fd = NULL;
 
     if (!conf->stateDir) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
@@ -317,6 +352,19 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
 
     /* set code file path */
     code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
+
+    /* per-user exclusive lock: separate `.lock` fd, outliving the target's
+     * mmap cleanup; on open failure fall back to no-lock (non-fatal). */
+    status = apr_file_open(&lock_fd,
+                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                           APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
+                           r->pool);
+    if (status != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                      "mark_code_invalid: could not open lock file, continuing without lock");
+        lock_fd = NULL;
+    }
 
     /* initialize callback data */
     cb_data.conf = totp_config;
@@ -329,7 +377,10 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
 
     status = check_n_update_file_helper(r, code_filepath,
                                         &login_data, sizeof(totp_login_rec),
-                                        cb_check_code, &cb_data);
+                                        cb_check_code, &cb_data,
+                                        lock_fd, totp_real_lock, totp_real_unlock, NULL);
+    if (lock_fd)
+        apr_file_close(lock_fd);
     if (APR_SUCCESS != status) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
                       "mark_code_invalid: could not update codes file \"%s\"",
@@ -363,6 +414,7 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
     totp_login_rec  login_data;
     apr_status_t    status;
     totp_file_helper_cb_data cb_data;
+    apr_file_t     *lock_fd = NULL;
 
     if (!conf->stateDir) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
@@ -372,6 +424,19 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
 
     /* set code file path */
     code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
+
+    /* per-user exclusive lock (create-on-first-use, never deleted); fall back
+     * to no-lock (non-fatal) on open failure. */
+    status = apr_file_open(&lock_fd,
+                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                           APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
+                           r->pool);
+    if (status != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                      "verify_totp_code: could not open lock file, continuing without lock");
+        lock_fd = NULL;
+    }
 
     /* initialize callback data */
     cb_data.conf = totp_config;
@@ -385,7 +450,10 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
 
     status = check_n_update_file_helper(r, code_filepath,
                                         &login_data, sizeof(totp_login_rec),
-                                        cb_verify_code, &cb_data);
+                                        cb_verify_code, &cb_data,
+                                        lock_fd, totp_real_lock, totp_real_unlock, NULL);
+    if (lock_fd)
+        apr_file_close(lock_fd);
     if (APR_SUCCESS != status) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
                       "verify_totp_code: could not update codes file \"%s\"",
@@ -416,6 +484,7 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     apr_status_t    status;
     char           *login_filepath;
     totp_file_helper_cb_data cb_data;
+    apr_file_t     *lock_fd = NULL;
 
     /* return immediately if no rate limit is defined */
     if (totp_config->rate_limit_count == 0)
@@ -430,13 +499,28 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     /* set code file path */
     login_filepath = apr_psprintf(r->pool, "%s/%s.logins", conf->stateDir, user);
 
+    /* per-user exclusive lock (create-on-first-use); fall back to no-lock. */
+    status = apr_file_open(&lock_fd,
+                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                           APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
+                           r->pool);
+    if (status != APR_SUCCESS) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
+                      "check_rate_limit: could not open lock file, continuing without lock");
+        lock_fd = NULL;
+    }
+
     /* initialize callback data */
     cb_data.conf = totp_config;
     cb_data.res = 0;
 
     status = check_n_update_file_helper(r, login_filepath,
                                         &timestamp, sizeof(apr_time_t),
-                                        cb_rate_limit, &cb_data);
+                                        cb_rate_limit, &cb_data,
+                                        lock_fd, totp_real_lock, totp_real_unlock, NULL);
+    if (lock_fd)
+        apr_file_close(lock_fd);
     if (APR_SUCCESS != status) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
                       "check_rate_limit: could not update logins file \"%s\"",
@@ -444,7 +528,7 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
         return false;
     }
 
-    return (cb_data.res <= totp_config->rate_limit_count);
+    return (cb_data.res < totp_config->rate_limit_count);
 }
 
 /* Authentication Functions */
@@ -491,6 +575,17 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "could not find TOTP configuration for user \"%s\"", user);
         return AUTH_USER_NOT_FOUND;
+    }
+
+    /* server default (R2): when TOTPAuthDisallowReuse is On (default), force
+     * disallow_reuse server-wide regardless of the per-user file; warn if the
+     * user file also carried it (now redundant). */
+    if (conf->disallow_reuse_default) {
+        if (totp_config->disallow_reuse_set)
+            ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
+                          "user \"%s\" file has DISALLOW_REUSE, redundant under "
+                          "TOTPAuthDisallowReuse On", user);
+        totp_config->disallow_reuse = true;
     }
 #ifdef DEBUG_TOTP_AUTH
     tmp =
@@ -644,6 +739,10 @@ authn_totp_check_authn(request_rec *r)
                               sent_user);
                 return DECLINED;
             }
+
+            /* server default (R2): force disallow_reuse on the session path too. */
+            if (conf->disallow_reuse_default)
+                totp_config->disallow_reuse = true;
 #ifdef DEBUG_TOTP_AUTH
             tmp =
                 apr_pencode_base16_binary(r->pool, totp_config->shared_key,

@@ -17,43 +17,6 @@
 #define min(a,b)      (((a) < (b)) ? (a) : (b))
 #define TOTP_LINE_MAX 8192   /* replaces httpd MAX_STRING_LEN (HUGE_STRING_LEN 8192) */
 
-/* Test-owned lock hook seam (additive, NULL-safe). Default: no hooks, so the
- * historical no-lock behavior is preserved. */
-static totp_lock_hooks totp_lock_hooks_state = { NULL, NULL, NULL };
-
-totp_lock_hooks
-totp_core_set_lock_hooks(totp_lock_hooks h)
-{
-    totp_lock_hooks old = totp_lock_hooks_state;
-    totp_lock_hooks_state = h;
-    return old;
-}
-
-static void *
-totp_lock_acquire(const char *filepath)
-{
-#ifndef TOTP_HAS_F1_FIX
-    /* stub seam: never invoke hooks, so the F1 spy records nothing (red) */
-    (void) filepath;
-    return NULL;
-#else
-    if (totp_lock_hooks_state.acquire)
-        return totp_lock_hooks_state.acquire(filepath, totp_lock_hooks_state.ctx);
-    return NULL;
-#endif
-}
-
-static void
-totp_lock_release(void *lock)
-{
-#ifndef TOTP_HAS_F1_FIX
-    (void) lock;
-#else
-    if (lock && totp_lock_hooks_state.release)
-        totp_lock_hooks_state.release(lock, totp_lock_hooks_state.ctx);
-#endif
-}
-
 bool
 is_digit_str(const char *val)
 {
@@ -284,6 +247,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
             if (token != NULL) {
                 if (0 == apr_strnatcmp(token, "DISALLOW_REUSE")) {
                     user_config->disallow_reuse = true;
+                    user_config->disallow_reuse_set = true;
                 } else if (0 == apr_strnatcmp(token, "WINDOW_SIZE")) {
                     token = apr_strtok(NULL, psep, &last);
 
@@ -363,7 +327,9 @@ apr_status_t
 check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                                 const char *filepath, const void *entry,
                                 apr_size_t entry_size, totp_file_helper_cb cb_check,
-                                totp_file_helper_cb_data *cb_data)
+                                totp_file_helper_cb_data *cb_data,
+                                apr_file_t *lock_fd, totp_lock_fn lock_fn,
+                                totp_unlock_fn unlock_fn, void *lock_ctx)
 {
     apr_status_t    status;
     const char     *tmp_filepath;
@@ -376,7 +342,6 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_size_t      entry_pos;
     apr_time_t      entry_time;
     const char     *file_data;
-    void           *this_lock;
 
     tmp_filepath = apr_psprintf(pool, "%s.%" APR_TIME_T_FMT, filepath, timestamp);
 
@@ -395,7 +360,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         return status;
     }
 
-    this_lock = totp_lock_acquire(filepath);
+    if (lock_fd && lock_fn)
+        lock_fn(lock_fd, APR_FLOCK_EXCLUSIVE, lock_ctx);
 
     status = apr_file_open(&target_file, filepath,
                            APR_FOPEN_READ,
@@ -405,7 +371,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         log(log_ctx, TOTP_LOG_ERR, status,
             "totp_update_file_helper: could not open target file \"%s\"",
             filepath);
-        totp_lock_release(this_lock);
+        if (lock_fd && unlock_fn)
+            unlock_fn(lock_fd, lock_ctx);
         apr_file_close(tmp_file);
         return status;
     }
@@ -417,7 +384,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not get target file \"%s\" size",
                 filepath);
-            totp_lock_release(this_lock);
+            if (lock_fd && unlock_fn)
+                unlock_fn(lock_fd, lock_ctx);
             apr_file_close(tmp_file);
             return status;
         }
@@ -427,7 +395,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not load target file \"%s\" into memory",
                 filepath);
-            totp_lock_release(this_lock);
+            if (lock_fd && unlock_fn)
+                unlock_fn(lock_fd, lock_ctx);
             apr_file_close(tmp_file);
             return status;
         }
@@ -452,7 +421,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
                         log(log_ctx, TOTP_LOG_ERR, status,
                             "totp_update_file_helper: could not write to temporary file \"%s\"",
                             tmp_filepath);
-                        totp_lock_release(this_lock);
+                        if (lock_fd && unlock_fn)
+                            unlock_fn(lock_fd, lock_ctx);
                         apr_mmap_delete(target_mmap);
                         apr_file_close(tmp_file);
                         return status;
@@ -483,7 +453,8 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             log(log_ctx, TOTP_LOG_ERR, status,
                 "totp_update_file_helper: could not write to temporary file \"%s\"",
                 tmp_filepath);
-            totp_lock_release(this_lock);
+            if (lock_fd && unlock_fn)
+                unlock_fn(lock_fd, lock_ctx);
             apr_file_close(tmp_file);
             return status;
         }
@@ -500,11 +471,13 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         log(log_ctx, TOTP_LOG_ERR, status,
             "totp_update_file_helper: unable to move file \"%s\" to \"%s\"",
             tmp_filepath, filepath);
-        totp_lock_release(this_lock);
+        if (lock_fd && unlock_fn)
+            unlock_fn(lock_fd, lock_ctx);
         return status;
     }
 
-    totp_lock_release(this_lock);
+    if (lock_fd && unlock_fn)
+        unlock_fn(lock_fd, lock_ctx);
     return APR_SUCCESS;
 }
 

@@ -356,60 +356,95 @@ G9_cb_rate_limit(abts_suite *suite)
  * wrapper treats that as an expected failure. */
 static unsigned int spy_acquires = 0;
 static unsigned int spy_releases = 0;
+static abts_case *current_tc = NULL;
 
-static void *
-spy_acquire(const char *filepath, void *ctx)
+/* fd-based lock spies (D1/R1): the caller opens a separate per-user `.lock`
+ * file and passes its fd through the widened helper params. spy_lock asserts
+ * the fd is still open (auto-4: not closed by mmap cleanup of the target fd)
+ * and that the mode is APR_FLOCK_EXCLUSIVE (auto-1); both count calls. The
+ * spy NEVER closes the fd — only the test body does, after the helper returns,
+ * so the fd stays open across the helper's mmap-cleanup of the target fd. */
+static apr_status_t
+spy_lock(apr_file_t *fd, int mode, void *ctx)
 {
+    ABTS_TRUE(current_tc, fd != NULL);     /* auto-4: fd stays open across helper */
+    ABTS_TRUE(current_tc, mode == APR_FLOCK_EXCLUSIVE); /* auto-1 acquire mode */
     spy_acquires++;
-    (void) filepath; (void) ctx;
-    return ctx;
+    (void) ctx; return APR_SUCCESS;
 }
-static void
-spy_release(void *lock, void *ctx)
+static apr_status_t
+spy_unlock(apr_file_t *fd, void *ctx)
 {
+    ABTS_TRUE(current_tc, fd != NULL);     /* held across mmap-cleanup (auto-4) */
     spy_releases++;
-    (void) lock; (void) ctx;
+    (void) ctx; return APR_SUCCESS;
 }
 
 static void
 F1_lock_taken_case(abts_case *tc, void *data)
 {
-    /* F1: verify the lock hook fires around check_n_update_file_helper_pure.
-     * Under the stub (!TOTP_HAS_F1_FIX) the seam never invokes the spy, so
-     * spy_acquires==0 and the "released" assert fails -> red. */
+    /* F1: verify lock acquire fires before the first target read (auto-1),
+     * release fires on the success path (auto-2) and on an error path (auto-3)
+     * with no leak, and the lock fd stays open while held (auto-4, proved by
+     * the spy asserting fd != NULL). Under the old opaque seam (deleted) the
+     * helper never invoked the spy, so spy_acquires==0 -> red. */
     const char       *filepath = apr_pstrcat(p, temp_dir, "/f1_target", NULL);
+    const char       *lockfile = apr_pstrcat(p, temp_dir, "/f1_lock", NULL);
+    apr_file_t       *lock_fd = NULL;
     apr_status_t      st;
-    totp_lock_hooks   old_hooks, hooks;
     totp_user_config  cfg;
     totp_file_helper_cb_data cb;
     apr_time_t        entry = apr_time_from_sec(42);
 
     (void) data;
+    current_tc = tc;
 
     st = apr_file_remove(filepath, p);
     if (APR_STATUS_IS_ENOENT(st))
         st = APR_SUCCESS;
 
-    memset(&hooks, 0, sizeof(hooks));
-    hooks.acquire = spy_acquire;
-    hooks.release = spy_release;
-    old_hooks = totp_core_set_lock_hooks(hooks);
-    spy_acquires = 0;
-    spy_releases = 0;
+    st = apr_file_open(&lock_fd, lockfile,
+                       APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                       APR_UREAD | APR_UWRITE, p);
+    ABTS_TRUE(tc, st == APR_SUCCESS);
 
     memset(&cfg, 0, sizeof(cfg));
     memset(&cb, 0, sizeof(cb));
     cb.conf = &cfg;
 
-    st = check_n_update_file_helper_pure(p, log_dummy, 0, filepath,
-                                         &entry, sizeof(entry),
-                                         cb_rate_limit, &cb);
+    /* success path: acquire-before-read (auto-1) + release-on-success (auto-2)
+     * + no leak (auto-3). A wall-clock timestamp gives a unique `.ts` tmp file
+     * name so a leftover from a prior run can't make the open fail (EEXIST). */
+    {
+        apr_time_t now = apr_time_now();
+        spy_acquires = 0; spy_releases = 0;
+        st = check_n_update_file_helper_pure(p, log_dummy, 0, filepath,
+                                             &now, sizeof(now),
+                                             cb_rate_limit, &cb,
+                                             lock_fd, spy_lock, spy_unlock, NULL);
+        ABTS_TRUE(tc, st == APR_SUCCESS);
+        ABTS_TRUE(tc, spy_acquires >= 1);       /* acquire before first read */
+        ABTS_TRUE(tc, spy_releases >= 1);       /* release on success path */
+        ABTS_TRUE(tc, spy_releases == spy_acquires); /* no lock leak on success */
+    }
 
-    ABTS_TRUE(tc, st == APR_SUCCESS);
-    ABTS_TRUE(tc, spy_acquires >= 1); /* stub: never fires -> red */
-    ABTS_TRUE(tc, spy_releases >= 1);
+    /* error path: target is a directory. Reading it succeeds on POSIX but
+     * mmap of a directory fd fails (mmap-fail error path, contract auto-3),
+     * releasing the lock without leaking. Unique timestamp too. */
+    {
+        apr_time_t now2 = apr_time_now() + 1;
+        spy_acquires = 0; spy_releases = 0;
+        st = check_n_update_file_helper_pure(p, log_dummy, 0, temp_dir,
+                                              &now2, sizeof(now2),
+                                                  cb_rate_limit, &cb,
+                                                  lock_fd, spy_lock, spy_unlock, NULL);
+        ABTS_TRUE(tc, st != APR_SUCCESS);
+        ABTS_TRUE(tc, spy_acquires == 1);
+        ABTS_TRUE(tc, spy_releases == 1);   /* no leak on error path */
+    }
 
-    totp_core_set_lock_hooks(old_hooks);
+    apr_file_close(lock_fd);
+    current_tc = NULL;
 }
 abts_suite *
 F1_lock_taken(abts_suite *suite)
