@@ -16,3 +16,7 @@ t/conf/apache_test_config.pm
 t/conf/extra.conf
 t/htdocs/index.html
 t/logs/
+
+# IT runner runtime socket
+/it-run.sock
+t/scripts/it-run.sock

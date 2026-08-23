@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Privileged-env integration-test executor.
+
+Run this in the privileged env (root or capable user). It opens a Unix domain
+socket with group read/write perms so an unprivileged peer in the same group
+can drive integration-test commands and capture their output remotely.
+
+Usage (privileged env):
+    ./t/scripts/it-run.py [--socket PATH] [--gid N] [--mode MODE] [CMD ...]
+
+  --socket PATH  Unix socket path (default: t/scripts/it-run.sock).
+  --gid N        Group ID to own the socket (default: 100).
+  --mode MODE    Socket file mode, octal (default: 0660).
+  CMD            Preloaded shell command.
+
+Protocol (line-delimited text, one command per line, UTF-8):
+  Server greeting on connect:
+      READY <command>\n
+  Client -> Server:
+      RUN            run preloaded command
+      QUIT           close connection
+  Server -> Client, per executed command:
+      STATUS <exit_code>\n
+      <merged stdout+stderr>\n
+      __END__\n
+
+Security: anyone in the owning group can execute arbitrary shell commands via
+this socket. The privileged env trusts that group. Bind the socket to a path
+only that group can reach (default lives under t/scripts/).
+
+Stdlib only; no external deps.
+"""
+import argparse
+import os
+import signal
+import socket
+import subprocess
+import sys
+
+DEFAULT_SOCKET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "it-run.sock")
+DEFAULT_GID = 100
+DEFAULT_MODE = 0o660
+
+
+def run_cmd(cmd_line):
+    """Run a shell command line, return (exit_code, merged_output_text)."""
+    proc = subprocess.run(
+        cmd_line,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return proc.returncode, proc.stdout
+
+
+def write_block(conn, exit_code, output):
+    payload = f"STATUS {exit_code}\n{output}__END__\n"
+    conn.sendall(payload.encode("utf-8", errors="replace"))
+
+
+def handle_client(conn, command):
+    print("Client connected", flush=True)
+    conn.sendall(f"READY {command}\n".encode())
+    buf = b""
+    while True:
+        try:
+            data = conn.recv(4096)
+        except ConnectionResetError:
+            break
+        if not data:
+            break
+        buf += data
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            req = line.decode("utf-8", errors="replace").strip()
+            if not req:
+                continue
+            parts = req.split(None, 1)
+            verb = parts[0].upper()
+
+            if verb == "QUIT":
+                print("Quit", flush=True)
+                conn.sendall(b"BYE\n")
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                return
+            if verb == "RUN":
+                print(f"Running {command}... ", end='', flush=True)
+                exit_code, output = run_cmd(command)
+                print(f"{exit_code}", flush=True)
+                write_block(conn, exit_code, output)
+            else:
+                conn.sendall(f"ERROR unknown verb {verb!r}\n".encode())
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+
+def serve(sock_path, gid, mode, preloaded):
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    os.chmod(sock_path, mode)
+    try:
+        os.chown(sock_path, -1, gid)
+    except PermissionError as e:
+        print(f"warn: cannot chown socket to gid {gid}: {e}", file=sys.stderr)
+    srv.listen(8)
+    print(f"it-run: listening on {sock_path} (mode {oct(mode)}, gid {gid}); "
+          f"preloaded command: {preloaded}", file=sys.stderr)
+
+    stop = {"flag": False}
+
+    def _stop(signum, frame):
+        stop["flag"] = True
+        srv.close()
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    while not stop["flag"]:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            break
+        handle_client(conn, preloaded)
+
+    if os.path.exists(sock_path):
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+    print("it-run: stopped", file=sys.stderr)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Privileged IT executor socket")
+    ap.add_argument("--socket", default=DEFAULT_SOCKET, help="Unix socket path")
+    ap.add_argument("--gid", type=int, default=DEFAULT_GID, help="Owning group id")
+    ap.add_argument("--mode", type=lambda s: int(s, 8), default=DEFAULT_MODE,
+                    help="Socket mode, octal (default 0660)")
+    ap.add_argument("command", type=str, help="Preloaded shell command")
+    args = ap.parse_args()
+    serve(args.socket, args.gid, args.mode, args.command)
+
+
+if __name__ == "__main__":
+    main()

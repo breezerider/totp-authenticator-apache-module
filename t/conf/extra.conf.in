@@ -45,3 +45,20 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
         Require not user denyuser
     </RequireAll>
 </Directory>
+
+# Short-expiry Directory for R02 (session cookie replay after expiry).
+# Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
+<Directory "@serverroot@/htdocs/protected/shortexpiry">
+    AuthType Basic
+    AuthName "TOTP test-shortexpiry area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPExpires 3
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
