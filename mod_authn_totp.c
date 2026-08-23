@@ -349,12 +349,13 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
   * \param user Authenticating user name
   * \param totp_config Pointer to user's TOTP authentication settings
   * \param totp_code Authenticating TOTP code
+  * \param now Wall-clock anchor for the eviction delta
   * \return true upon success, false otherwise
  **/
 static bool
 verify_totp_code(request_rec *r, apr_time_t timestamp,
                   const char *user, totp_user_config *totp_config,
-                  unsigned int totp_code)
+                  unsigned int totp_code, apr_time_t now)
 {
     totp_auth_config_rec *conf =
         ap_get_module_config(r->per_dir_config, &authn_totp_module);
@@ -376,6 +377,7 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
     cb_data.conf = totp_config;
     cb_data.exp = conf->expires;
     cb_data.res = 0;
+    cb_data.now = now;
 
     /* current login entry */
     login_data.timestamp = timestamp;
@@ -661,7 +663,20 @@ authn_totp_check_authn(request_rec *r)
                                     totp_config);
 
             if (0 == memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE)) {
-                if(verify_totp_code(r, sent_timestamp, sent_user, totp_config, sent_totp_code)) {
+                apr_time_t now = apr_time_now();
+                /* server-side session expiry: the cookie's embedded timestamp is
+                 * attacker-controlled; trust only wall-clock. A fresh cookie within
+                 * the window passes; anything at/beyond expires is rejected and
+                 * never compared (no replay window is widened by cfg window_size). */
+                if (token_is_expired(sent_timestamp, now,
+                                     (apr_time_t) conf->expires)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "authn_totp_check_authn: session token rejected (expired) user \"%s\"",
+                                  sent_user);
+                    return DECLINED;
+                }
+                if(verify_totp_code(r, sent_timestamp, sent_user, totp_config,
+                                    sent_totp_code, now)) {
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                                 "authn_totp_check_authn: access granted to user \"%s\"",
                                 sent_user);

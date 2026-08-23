@@ -126,7 +126,7 @@ Obviously, check your Apache log file. To get verbose logs comile with `DEBUG_TO
 LogLevel authn_totp_module:debug
 ```
 
-One very important thing is to make sure you have proper time synchronization. Use of a service such as NTP is highly recommended. Using a larger window of concurrently valid codes can help compensate for slop in time sync.
+One very important thing is to make sure you have proper time synchronization. Use of a service such as NTP is highly recommended. Using a larger window of concurrently valid codes can help compensate for slop in time sync. A backward wall-clock step may expire a fresh cookie early; that is a safe failure — the client re-authenticates.
 
 ## License
 

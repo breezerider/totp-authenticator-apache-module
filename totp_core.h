@@ -29,6 +29,7 @@ typedef struct {
     totp_user_config *conf;
     apr_time_t      exp;
     unsigned int    res;
+    apr_time_t      now;   /* wall-clock anchor for cb_verify_code (always set) */
 } totp_file_helper_cb_data;
 
 typedef bool (*totp_file_helper_cb)(const void *new_entry, const void *old_entry,
@@ -72,6 +73,17 @@ bool            cb_verify_code(const void *new_entry, const void *old_entry,
                                totp_file_helper_cb_data *data);
 bool            cb_rate_limit(const void *new_entry, const void *old_entry,
                               totp_file_helper_cb_data *data);
+
+/* Pure wall-clock expiry check (F2) and the fix-definition seam. Returns
+ * whether the wall-clock window (now - sent) has exceeded expires_sec.
+ * Boundary: (now - sent) == expires_sec is still valid (strict >). */
+bool            token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t expires_sec);
+
+/* Guards the same seam across the module DSO and the unit binary. Defined here
+ * (the root totp_core consumed by both CMake targets), it removes test/stubs.c
+ * F2 stub so the F2 unit suite exercises this real implementation. */
+#define TOTP_HAS_F2_FIX
+
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,

@@ -257,12 +257,15 @@ G8_cb_verify_code_case(abts_case *tc, void *data)
     memset(&cb, 0, sizeof(cb));
     cb.conf = &cfg;
     cb.exp = 3000;
+    /* eviction window is anchored to wall-clock `now` (always set by the only
+     * production caller, verify_totp_code in mod_authn_totp.c) */
+    cb.now = apr_time_from_sec(1000000);
 
     /* exact (timestamp, code) -> res == 1 */
     cb.res = 0;
-    new_entry.timestamp = 100;
+    new_entry.timestamp = apr_time_from_sec(1000000);
     new_entry.totp_code = 111111;
-    old_entry.timestamp = 100;
+    old_entry.timestamp = apr_time_from_sec(1000000);
     old_entry.totp_code = 111111;
     rc = cb_verify_code(&new_entry, &old_entry, &cb);
     ABTS_TRUE(tc, rc);
@@ -274,12 +277,19 @@ G8_cb_verify_code_case(abts_case *tc, void *data)
     ABTS_TRUE(tc, !rc);
     ABTS_INT_EQUAL(tc, 0, cb.res);
 
-    /* within expiry but ts differs -> res stays 0 */
+    /* entry older than expires (now - expires_sec -> beyond exp) -> dropped */
     cb.res = 0;
-    new_entry.timestamp = 110;
-    new_entry.totp_code = 111111;
-    old_entry.timestamp = 100;
+    old_entry.timestamp = apr_time_from_sec(1000000 - 3001);
     old_entry.totp_code = 111111;
+    rc = cb_verify_code(&new_entry, &old_entry, &cb);
+    ABTS_TRUE(tc, !rc);
+    ABTS_INT_EQUAL(tc, 0, cb.res);
+
+    /* within (now - 2000s < exp) but ts differs -> kept, res stays 0 */
+    cb.res = 0;
+    old_entry.timestamp = apr_time_from_sec(1000000 - 2000);
+    old_entry.totp_code = 999999;
+    new_entry.totp_code = 111111;
     rc = cb_verify_code(&new_entry, &old_entry, &cb);
     ABTS_TRUE(tc, rc);
     ABTS_INT_EQUAL(tc, 0, cb.res);
@@ -413,10 +423,21 @@ static void
 F2_token_expired_case(abts_case *tc, void *data)
 {
     (void) data;
-    /* stub returns false -> expired-true assert fails -> red */
-    ABTS_TRUE(tc, token_is_expired(100, 200, 60));
-    ABTS_TRUE(tc, token_is_expired(100, 160, 60)); /* boundary */
-    ABTS_TRUE(tc, !token_is_expired(200, 100, 60)); /* before */
+    /* base micro magnitudes for the pure helper; exp and now-sent in seconds */
+    apr_time_t b = apr_time_from_sec(100);
+    /* fresh: within exp -> not expired */
+    ABTS_TRUE(tc, !token_is_expired(b, b + apr_time_from_sec(59), 60));
+    ABTS_TRUE(tc, !token_is_expired(b, b + apr_time_from_sec(60), 60)); /* boundary */
+    ABTS_TRUE(tc, token_is_expired(b, b + apr_time_from_sec(61), 60)); /* one past */
+
+    /* plan AC: fresh, one second before expiry, at boundary, one past, ancient.
+     * now/sent are micro timestamps (apr_time_t); expires_sec is plain seconds. */
+    apr_time_t now = apr_time_from_sec(1000000);
+    ABTS_TRUE(tc, !token_is_expired(now, now, 3600));
+    ABTS_TRUE(tc, !token_is_expired(now - apr_time_from_sec(3600) + 1, now, 3600));
+    ABTS_TRUE(tc, !token_is_expired(now - apr_time_from_sec(3600), now, 3600)); /* at boundary */
+    ABTS_TRUE(tc, token_is_expired(now - apr_time_from_sec(3600) - 1, now, 3600));
+    ABTS_TRUE(tc, token_is_expired(apr_time_from_sec(0), now, 3600));   /* ancient */
 }
 abts_suite *
 F2_token_expired(abts_suite *suite)

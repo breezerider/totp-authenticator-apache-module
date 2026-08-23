@@ -20,7 +20,6 @@
  * shrunk in the same change - the "passed expected" check keeps it honest. */
 static const char *expected_fail[] = {
     "F1_",
-    "F2_",
     "F3_",
     "F4_",
     "F5_",
