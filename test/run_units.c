@@ -19,9 +19,7 @@
  * As each audit-fix feature lands it removes its stub and this list must be
  * shrunk in the same change - the "passed expected" check keeps it honest. */
 static const char *expected_fail[] = {
-    "F3_",
     "F4_",
-    "F7_",
     NULL
 };
 

@@ -15,6 +15,7 @@ typedef struct {
     apr_size_t      shared_key_len;
     bool            disallow_reuse;
     bool            disallow_reuse_set;   /* D3-owner field; D1 backfills, read-only here */
+    bool            rate_limit_set;        /* D3: user file carried RATE_LIMIT */
     unsigned char   window_size;
     unsigned int    rate_limit_count;
     apr_time_t      rate_limit_seconds;
@@ -102,6 +103,21 @@ const char     *totp_redact_token(apr_pool_t *pool, const char *token);
 
 const char     *totp_generate_session_id(apr_pool_t *pool);
 
+/* D3 (F3+F7): server defaults struct + the enforcement seam. `apply_defaults`
+ * owns server-wins-when-set for BOTH disallow_reuse and rate_limit, emitting
+ * a single warning per trip. The module fills a `totp_defaults` from its
+ * module-local `totp_auth_config_rec` at the call site; the unit binary
+ * constructs one directly (no module-local type in the link). */
+typedef struct {
+    bool            default_disallow_reuse;
+    unsigned int    default_rate_limit_count;   /* 0 == server off */
+    apr_time_t      default_rate_limit_seconds;
+} totp_defaults;
+
+void apply_defaults(totp_user_config *cfg, const totp_defaults *d,
+                    totp_log_fn log, void *log_ctx, const char *user);
+#define TOTP_HAS_F3_FIX
+#define TOTP_HAS_F7_FIX
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,

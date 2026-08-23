@@ -40,6 +40,15 @@ abts_suite *F5_redact_secret(abts_suite *suite);
 abts_suite *F6_session_id(abts_suite *suite);
 abts_suite *F7_disallow_reuse_default(abts_suite *suite);
 abts_suite *F8_ct_memcmp(abts_suite *suite);
+abts_suite *F3_rating_limit_server(abts_suite *suite);
+abts_suite *F3_rating_limit_clamp_faster(abts_suite *suite);
+abts_suite *F3_rating_limit_clamp_strict(abts_suite *suite);
+abts_suite *F3_rating_limit_clamp_no_overflow(abts_suite *suite);
+abts_suite *F3_rating_limit_off_set(abts_suite *suite);
+abts_suite *F3_rating_limit_off_cap(abts_suite *suite);
+abts_suite *F3_rating_limit_off_none(abts_suite *suite);
+abts_suite *F7_disallow_reuse_on(abts_suite *suite);
+abts_suite *F7_disallow_reuse_off(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -60,7 +69,16 @@ const struct testlist {
     {F5_redact_secret},
     {F6_session_id},
     {F7_disallow_reuse_default},
-    {F8_ct_memcmp}
+    {F8_ct_memcmp},
+    {F3_rating_limit_server},
+    {F3_rating_limit_clamp_faster},
+    {F3_rating_limit_clamp_strict},
+    {F3_rating_limit_clamp_no_overflow},
+    {F3_rating_limit_off_set},
+    {F3_rating_limit_off_cap},
+    {F3_rating_limit_off_none},
+    {F7_disallow_reuse_on},
+    {F7_disallow_reuse_off}
 };
 
 #endif /* APR_TEST_INCLUDES */

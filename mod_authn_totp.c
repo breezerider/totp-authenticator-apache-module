@@ -85,6 +85,8 @@ typedef struct {
     char           *stateDir;
     apr_time_t      expires;
     bool            disallow_reuse_default;
+    unsigned int    default_rate_limit_count;
+    apr_time_t      default_rate_limit_seconds;
     char           *session_cache_provider;
 } totp_auth_config_rec;
 
@@ -97,6 +99,8 @@ create_authn_totp_config(apr_pool_t *p, char *d)
     conf->stateDir = NULL;
     conf->expires  = 3600; /* one hour */
     conf->disallow_reuse_default = true;
+    conf->default_rate_limit_count = 5;
+    conf->default_rate_limit_seconds = 300; /* plain seconds */
     conf->session_cache_provider = "shmcb";
 
     return conf;
@@ -137,6 +141,21 @@ set_totp_auth_config_disallow_reuse(cmd_parms *cmd, void *offset,
     return NULL;
 }
 
+static const char *
+set_totp_auth_config_rate_limit(cmd_parms *cmd, void *offset,
+                                const char *a, const char *b)
+{
+    unsigned int *count = (unsigned int *) ((char *) offset + (long) cmd->info);
+    apr_time_t   *seconds = (apr_time_t *) ((char *) offset + (long) cmd->info
+                                            + APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_seconds)
+                                            - APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_count));
+    if (!is_digit_str(a) || !is_digit_str(b))
+        return "TOTPAuthRateLimitDefault: expected '<count> <seconds>'";
+    *count = (unsigned int) apr_atoi64(a);
+    *seconds = (apr_time_t) apr_atoi64(b); /* plain seconds */
+    return NULL;
+}
+
 static const command_rec authn_totp_cmds[] = {
     AP_INIT_TAKE1("TOTPAuthTokenDir", set_totp_auth_config_path,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, tokenDir),
@@ -146,7 +165,7 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, stateDir),
                   OR_AUTHCFG,
                   "Directory that contains TOTP key state information"),
-    AP_INIT_TAKE1("TOTPExpires", set_totp_auth_config_int,
+    AP_INIT_TAKE1("TOTPAuthExpires", set_totp_auth_config_int,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, expires),
                   OR_AUTHCFG,
                   "Expiry time (in seconds) for TOTP authentication token"),
@@ -154,6 +173,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, disallow_reuse_default),
                   OR_AUTHCFG,
                   "TOTPAuthDisallowReuse on|off (default on)"),
+    AP_INIT_TAKE2("TOTPAuthRateLimitDefault", set_totp_auth_config_rate_limit,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_count),
+                  OR_AUTHCFG,
+                  "TOTP default per-user rate limit '<count> <seconds>' (0 0 disables)"),
     AP_INIT_TAKE1("TOTPAuthSessionCache", ap_set_string_slot,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, session_cache_provider),
                   RSRC_CONF,
@@ -661,15 +684,15 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
         return AUTH_USER_NOT_FOUND;
     }
 
-    /* server default (R2): when TOTPAuthDisallowReuse is On (default), force
-     * disallow_reuse server-wide regardless of the per-user file; warn if the
-     * user file also carried it (now redundant). */
-    if (conf->disallow_reuse_default) {
-        if (totp_config->disallow_reuse_set)
-            ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r,
-                          "user \"%s\" file has DISALLOW_REUSE, redundant under "
-                          "TOTPAuthDisallowReuse On", user);
-        totp_config->disallow_reuse = true;
+    /* server defaults (D3): apply_defaults owns server-wins-when-set for both
+     * disallow_reuse and rate_limit, emitting a single warning per trip. */
+    {
+        totp_defaults d = {
+            .default_disallow_reuse = conf->disallow_reuse_default,
+            .default_rate_limit_count = conf->default_rate_limit_count,
+            .default_rate_limit_seconds = conf->default_rate_limit_seconds,
+        };
+        apply_defaults(totp_config, &d, totp_log_apache, r, user);
     }
 
     /* check if user login count is within the rate limit */
@@ -810,9 +833,16 @@ authn_totp_check_authn(request_rec *r)
                 return DECLINED;
             }
 
-            /* server default (R2): force disallow_reuse on the session path too. */
-            if (conf->disallow_reuse_default)
-                totp_config->disallow_reuse = true;
+            /* server defaults (D3): same apply_defaults seam on the session
+             * snapshot path (disallow_reuse + rate_limit). */
+            {
+                totp_defaults d = {
+                    .default_disallow_reuse = conf->disallow_reuse_default,
+                    .default_rate_limit_count = conf->default_rate_limit_count,
+                    .default_rate_limit_seconds = conf->default_rate_limit_seconds,
+                };
+                apply_defaults(totp_config, &d, totp_log_apache, r, sent_user);
+            }
 
             /* get the TOTP code sent by user */
             sent_totp_code = (unsigned int) apr_atoi64(sent_password);

@@ -305,6 +305,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                         user_config->window_size =
                             max(0, min(apr_atoi64(token), 32));
                 } else if (0 == apr_strnatcmp(token, "RATE_LIMIT")) {
+                    user_config->rate_limit_set = true;
                     token = apr_strtok(NULL, psep, &last);
 
                     if (!is_digit_str(token))
@@ -313,7 +314,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                             token, line_no);
                     else
                         user_config->rate_limit_count =
-                            max(0, min(apr_atoi64(token), 5));
+                            max(0, apr_atoi64(token));
 
                     token = apr_strtok(NULL, psep, &last);
 
@@ -324,7 +325,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                             token, line_no);
                     } else
                         user_config->rate_limit_seconds =
-                            max(0, min(apr_atoi64(token), 300));
+                            max(0, apr_atoi64(token));
                 } else
                     log(log_ctx, TOTP_LOG_DEBUG, 0,
                         "read_user_config: unrecognized directive \"%s\" at line %d",
@@ -367,6 +368,54 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     apr_file_close(config_file);
 
     return user_config;
+}
+
+/* D3 (F3+F7): server-wins-when-set enforcement seam. Called once after the
+ * parser (check_authn) and once on the session snapshot path. Owns BOTH
+ * disallow_reuse and rate_limit clamping so the D1 inline blocks are gone
+ * (no double-fire). */
+/* ponytail: naive per-request recompute, single global floor; per-user floors
+ * if multi-tenancy needs distinct strictness. */
+void
+apply_defaults(totp_user_config *cfg, const totp_defaults *d,
+               totp_log_fn log, void *log_ctx, const char *user)
+{
+    /* disallow_reuse: server-wins-when-set */
+    if (d->default_disallow_reuse) {
+        if (cfg->disallow_reuse_set)
+            log(log_ctx, TOTP_LOG_ERR, 0,
+                "DISALLOW_REUSE ignored: TOTPAuthDisallowReuse on (user %s)", user);
+        cfg->disallow_reuse = true;
+    }
+    /* rate_limit: server floor vs off-cap */
+    if (d->default_rate_limit_count == 0) {
+        /* server off: cap-at-5 safety net only when the user file set it */
+        if (cfg->rate_limit_set) {
+            int capped = 0;
+            if (cfg->rate_limit_count > 5) { cfg->rate_limit_count = 5; capped = 1; }
+            if (cfg->rate_limit_seconds > 300) { cfg->rate_limit_seconds = 300; capped = 1; }
+            if (capped)
+                log(log_ctx, TOTP_LOG_ERR, 0,
+                    "RATE_LIMIT capped at 5/300 (TOTPAuthRateLimitDefault 0 0) user %s", user);
+        }
+    } else if (!cfg->rate_limit_set) {
+        /* server on, user silent: adopt server defaults */
+        cfg->rate_limit_count = d->default_rate_limit_count;
+        cfg->rate_limit_seconds = (unsigned int) d->default_rate_limit_seconds;
+    } else {
+        /* server on, user set: keep iff at least as strict as the server floor;
+         * a faster-than-server rate is clamped up to the floor + warning. */
+        unsigned int sc = d->default_rate_limit_count;
+        unsigned int ss = (unsigned int) d->default_rate_limit_seconds;
+        if ((apr_int64_t) cfg->rate_limit_count * ss >
+            (apr_int64_t) sc * cfg->rate_limit_seconds) {
+            cfg->rate_limit_count = sc;
+            cfg->rate_limit_seconds = ss;
+            log(log_ctx, TOTP_LOG_ERR, 0,
+                "RATE_LIMIT clamped to server floor (TOTPAuthRateLimitDefault %u %u) user %s",
+                sc, ss, user);
+        }
+    }
 }
 
 apr_status_t

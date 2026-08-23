@@ -25,6 +25,19 @@ log_dummy(void *ctx, int level, apr_status_t status, const char *fmt, ...)
     (void) ctx; (void) level; (void) status; (void) fmt;
 }
 
+/* Recording logger: counts warnings (TOTP_LOG_ERR) so F7 cases can assert the
+ * redundant-warning criterion instead of leaving it silent-proven. */
+static int  g_warn_count;
+static void
+log_recording(void *ctx, int level, apr_status_t status, const char *fmt, ...)
+{
+    (void) ctx; (void) status;
+    if (level == TOTP_LOG_ERR)
+        g_warn_count++;
+    (void) fmt;
+}
+#define ASSERT_WARNS(tc, n) do { ABTS_INT_EQUAL((tc), (n), g_warn_count); g_warn_count = 0; } while (0)
+
 /* APR testutil.h prototype: the vendored abts.c main() calls this. */
 void
 initialize(void)
@@ -486,10 +499,14 @@ static void
 F3_rating_limit_default_case(abts_case *tc, void *data)
 {
     totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
     (void) data;
     memset(&cfg, 0, sizeof(cfg));
-    apply_defaults(&cfg, false, 5, 300, log_dummy, NULL);
-    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count); /* stub no-op -> 0 -> red */
+    apply_defaults(&cfg, &d, log_dummy, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 300, cfg.rate_limit_seconds);
 }
 abts_suite *
 F3_rating_limit_default(abts_suite *suite)
@@ -562,16 +579,252 @@ static void
 F7_disallow_reuse_default_case(abts_case *tc, void *data)
 {
     totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=true,
+                       .default_rate_limit_count=1,
+                       .default_rate_limit_seconds=300};
     (void) data;
     memset(&cfg, 0, sizeof(cfg));
-    apply_defaults(&cfg, true, 1, 300, log_dummy, NULL);
-    ABTS_TRUE(tc, cfg.disallow_reuse == true); /* stub no-op leaves false */
+    apply_defaults(&cfg, &d, log_dummy, NULL, "uname");
+    ABTS_TRUE(tc, cfg.disallow_reuse == true);
 }
 abts_suite *
 F7_disallow_reuse_default(abts_suite *suite)
 {
     suite = abts_add_suite(suite, "F7_disallow_reuse_default");
     abts_run_test(suite, F7_disallow_reuse_default_case, NULL);
+    return suite;
+}
+
+/* ---- D3 new cases (F3/F7 exact, AC1-AC10) -------------------------------- */
+
+static void
+F3_rating_limit_server_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 300, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 0); /* AC5: server adopts default, no warn */
+}
+abts_suite *
+F3_rating_limit_server(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_server");
+    abts_run_test(suite, F3_rating_limit_server_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_clamp_faster_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rate_limit_set = true;
+    cfg.rate_limit_count = 3;
+    cfg.rate_limit_seconds = 60;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 300, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 1); /* AC6: faster-than-server clamped, warned */
+}
+abts_suite *
+F3_rating_limit_clamp_faster(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_clamp_faster");
+    abts_run_test(suite, F3_rating_limit_clamp_faster_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_clamp_strict_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rate_limit_set = true;
+    cfg.rate_limit_count = 5;
+    cfg.rate_limit_seconds = 600;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 600, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 0); /* AC7: stricter-than-server kept, no warn */
+}
+abts_suite *
+F3_rating_limit_clamp_strict(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_clamp_strict");
+    abts_run_test(suite, F3_rating_limit_clamp_strict_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_off_set_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=0,
+                       .default_rate_limit_seconds=0};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rate_limit_set = true;
+    cfg.rate_limit_count = 3;
+    cfg.rate_limit_seconds = 60;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 3, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 60, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 0); /* AC9: server off, per-user kept, no warn */
+}
+static void
+F3_rating_limit_clamp_no_overflow_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rate_limit_set = true;
+    /* ponytail: discriminating case. With server floor sc=5, ss=300 the clamp
+     * compares count*ss > sc*us. Pick us=858993460 so sc*us = 5*858993460 =
+     * 4294967300, which in 32-bit unsigned wraps to 4 but stays 4294967300 in
+     * 64-bit (apr_int64_t promotion). User count=5 -> count*300 = 1500. Pre-fix
+     * 32-bit: 1500 > 4 -> clamps -> test FAILS. Post-fix 64-bit: 1500 <
+     * 4294967300 -> kept -> PASSES. Values prove the overflow is detected. */
+    cfg.rate_limit_count = 5;
+    cfg.rate_limit_seconds = 858993460;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 858993460, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 0); /* user stricter than floor, kept, no warn */
+}
+abts_suite *
+F3_rating_limit_clamp_no_overflow(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_clamp_no_overflow");
+    abts_run_test(suite, F3_rating_limit_clamp_no_overflow_case, NULL);
+    return suite;
+}
+
+abts_suite *
+F3_rating_limit_off_set(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_off_set");
+    abts_run_test(suite, F3_rating_limit_off_set_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_off_cap_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=0,
+                       .default_rate_limit_seconds=0};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rate_limit_set = true;
+    cfg.rate_limit_count = 10;
+    cfg.rate_limit_seconds = 300;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 5, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 300, cfg.rate_limit_seconds);
+    ASSERT_WARNS(tc, 1); /* AC10: server-off cap applied, warned */
+}
+abts_suite *
+F3_rating_limit_off_cap(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_off_cap");
+    abts_run_test(suite, F3_rating_limit_off_cap_case, NULL);
+    return suite;
+}
+
+static void
+F3_rating_limit_off_none_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=0,
+                       .default_rate_limit_seconds=0};
+    (void) data;
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, &d, log_dummy, NULL, "uname");
+    ABTS_INT_EQUAL(tc, 0, cfg.rate_limit_count);
+    ABTS_INT_EQUAL(tc, 0, cfg.rate_limit_seconds);
+}
+abts_suite *
+F3_rating_limit_off_none(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F3_rating_limit_off_none");
+    abts_run_test(suite, F3_rating_limit_off_none_case, NULL);
+    return suite;
+}
+
+static void
+F7_disallow_reuse_on_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=true,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    /* set=false -> forced true, no warn */
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_TRUE(tc, cfg.disallow_reuse == true);
+    ASSERT_WARNS(tc, 0);
+    /* set=true -> forced true (warn) */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.disallow_reuse_set = true;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_TRUE(tc, cfg.disallow_reuse == true);
+    ASSERT_WARNS(tc, 1);
+}
+abts_suite *
+F7_disallow_reuse_on(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F7_disallow_reuse_on");
+    abts_run_test(suite, F7_disallow_reuse_on_case, NULL);
+    return suite;
+}
+
+static void
+F7_disallow_reuse_off_case(abts_case *tc, void *data)
+{
+    totp_user_config cfg;
+    totp_defaults d = {.default_disallow_reuse=false,
+                       .default_rate_limit_count=5,
+                       .default_rate_limit_seconds=300};
+    (void) data;
+    /* set=false -> stays false, no warn */
+    memset(&cfg, 0, sizeof(cfg));
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_TRUE(tc, cfg.disallow_reuse == false);
+    ASSERT_WARNS(tc, 0);
+    /* set=true -> stays true, no warn */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.disallow_reuse_set = true;
+    cfg.disallow_reuse = true;
+    apply_defaults(&cfg, &d, log_recording, NULL, "uname");
+    ABTS_TRUE(tc, cfg.disallow_reuse == true);
+    ASSERT_WARNS(tc, 0);
+}
+abts_suite *
+F7_disallow_reuse_off(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F7_disallow_reuse_off");
+    abts_run_test(suite, F7_disallow_reuse_off_case, NULL);
     return suite;
 }
 

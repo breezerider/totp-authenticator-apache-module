@@ -19,7 +19,7 @@ TOTPAuthSessionCache shmcb
     # Test-only config; the module may be compiled from source in-tree.
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPExpires 360
+    TOTPAuthExpires 360
     TOTPAuthDisallowReuse On
 
     Require valid-user
@@ -40,7 +40,7 @@ TOTPAuthSessionCache shmcb
 
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPExpires 360
+    TOTPAuthExpires 360
 
     AuthzSendForbiddenOnFailure On
 
@@ -59,7 +59,7 @@ TOTPAuthSessionCache shmcb
 
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPExpires 3
+    TOTPAuthExpires 3
 
     Require valid-user
 
