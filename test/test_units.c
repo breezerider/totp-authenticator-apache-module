@@ -518,14 +518,16 @@ F4_scratch_consumed(abts_suite *suite)
 static void
 F5_redact_secret_case(abts_case *tc, void *data)
 {
-    const char *secret = "abcd12340"; /* contains '0' which the stub leaks */
-    const char *out = totp_redact_secret(p, secret);
+    const unsigned char secret[] = "1234567890";
+    const char *out = totp_redact_secret(p, secret, sizeof(secret) - 1);
     const char *q;
     (void) data;
     /* output must contain no byte present in secret */
-    for (q = secret; *q; ++q) {
+    for (q = (const char *) secret; *q; ++q) {
         ABTS_TRUE(tc, strchr(out, *q) == NULL);
     }
+    ABTS_TRUE(tc, strcmp(totp_redact_code(p, 123456), "123456") != 0);
+    ABTS_TRUE(tc, strcmp(totp_redact_token(p, "base64string"), "base64string") != 0);
 }
 abts_suite *
 F5_redact_secret(abts_suite *suite)

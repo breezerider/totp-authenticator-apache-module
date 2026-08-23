@@ -68,8 +68,6 @@ static APR_OPTIONAL_FN_TYPE(ap_session_load) *ap_session_load_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_get)  *ap_session_get_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
 
-#define DEBUG_TOTP_AUTH
-
 /* Helper functions */
 
 /* Module configuration */
@@ -316,8 +314,8 @@ get_session_auth(request_rec *r, const char **user, const char **password,
 
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                   "get_session_auth: " MOD_SESSION_USER " \"%s\", "
-                  MOD_SESSION_PW " \"%s\", token \"%s\"", user ? *user : "<null>",
-                  password ? *password : "<null>", token ? *token : "<null>");
+                  "password <redacted>, token <redacted>",
+                  user ? *user : "<null>");
 }
 
 /* Authentication Helpers: Disallow TOTP Code Reuse */
@@ -587,15 +585,6 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                           "TOTPAuthDisallowReuse On", user);
         totp_config->disallow_reuse = true;
     }
-#ifdef DEBUG_TOTP_AUTH
-    tmp =
-        apr_pencode_base16_binary(r->pool, totp_config->shared_key,
-                                  totp_config->shared_key_len,
-                                  APR_ENCODE_COLON, NULL);
-    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "secret key is \"%s\", secret length: %ld",
-                  tmp, totp_config->shared_key_len);
-#endif
 
     /* check if user login count is within the rate limit */
     if (!check_rate_limit(r, timestamp, user, totp_config)) {
@@ -612,9 +601,7 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
             totp_code = generate_totp_code(totp_timestamp + i, totp_config);
 
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                          "validating code timestamp=%" APR_TIME_T_FMT
-                          ", expected=\"%6.6u\", input=\"%6.6u\"", timestamp,
-                          totp_code, user_code);
+                          "validating code timestamp=%" APR_TIME_T_FMT, timestamp);
 
             if (totp_code == user_code) {
                 if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
@@ -628,8 +615,7 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                     }
 
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "access granted for user \"%s\" based on code \"%6.6u\"",
-                                  user, user_code);
+                                  "access granted for user \"%s\"", user);
                     return AUTH_GRANTED;
                 } else
                     /* fail authentication attempt */
@@ -643,8 +629,7 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
         for (i = 0; i < totp_config->scratch_codes_count; ++i) {
 
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                          "validating scratch code expected=\"%8.8u\", input=\"%8.8u\"",
-                          totp_config->scratch_codes[i], user_code);
+                          "validating scratch code");
 
             if (totp_config->scratch_codes[i] == user_code) {
                 if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
@@ -658,8 +643,8 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                     }
 
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "access granted for user \"%s\" based on scratch code \"%8.8u\"",
-                                  user, user_code);
+                                  "access granted for user \"%s\" based on scratch code",
+                                  user);
                     return AUTH_GRANTED;
                 } else
                     /* fail authentication attempt */
@@ -669,8 +654,7 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     }
 
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                  "access denied for user \"%s\" based on password \"%s\"",
-                  user, password);
+                  "access denied for user \"%s\"", user);
 
     return AUTH_DENIED;
 }
@@ -686,7 +670,7 @@ authn_totp_check_authn(request_rec *r)
 
     totp_user_config *totp_config = NULL;
     const char     *sent_user = NULL, *sent_password = NULL,
-                   *sent_token = NULL, *tmp;
+                   *sent_token = NULL;
     unsigned char  *hash, *sent_hash;
     unsigned int    sent_totp_code;
     unsigned int    password_len;
@@ -743,15 +727,6 @@ authn_totp_check_authn(request_rec *r)
             /* server default (R2): force disallow_reuse on the session path too. */
             if (conf->disallow_reuse_default)
                 totp_config->disallow_reuse = true;
-#ifdef DEBUG_TOTP_AUTH
-            tmp =
-                apr_pencode_base16_binary(r->pool, totp_config->shared_key,
-                                          totp_config->shared_key_len,
-                                          APR_ENCODE_COLON, NULL);
-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                          "authn_totp_check_authn: secret key is \"%s\", secret length: %ld",
-                          tmp, totp_config->shared_key_len);
-#endif
 
             /* get the TOTP code sent by user */
             sent_totp_code = (unsigned int) apr_atoi64(sent_password);

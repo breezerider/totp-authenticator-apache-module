@@ -187,6 +187,25 @@ token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t expires_sec)
     return (now - sent) > apr_time_from_sec(expires_sec);
 }
 
+/* Full redaction: every credential becomes the literal "<redacted>". */
+static const char *
+redact_literal(apr_pool_t *pool)
+{
+    return apr_pstrdup(pool, "<redacted>");
+}
+
+const char *
+totp_redact_secret(apr_pool_t *pool, const unsigned char *key, apr_size_t len)
+{ (void) key; (void) len; return redact_literal(pool); }
+
+const char *
+totp_redact_code(apr_pool_t *pool, unsigned int code)
+{ (void) code; return redact_literal(pool); }
+
+const char *
+totp_redact_token(apr_pool_t *pool, const char *token)
+{ (void) token; return redact_literal(pool); }
+
 bool
 cb_rate_limit(const void *new, const void *old, totp_file_helper_cb_data *data)
 {
@@ -503,8 +522,9 @@ generate_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
 
     log(log_ctx, TOTP_LOG_DEBUG, 0,
         "generate_authn_token: time %" APR_TIME_T_FMT
-        ", TOTP code \"%6.6u\" -> token \"%s\"",
-        timestamp, totp_code, token);
+        ", TOTP code %s -> token %s",
+        timestamp, totp_redact_code(pool, totp_code),
+        totp_redact_token(pool, token));
 
     return token;
 }
@@ -517,12 +537,11 @@ parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     char           *input = apr_pmemdup(pool, token, strlen(token) + 1);
     char           *value, *last;
     const char     *psep = ".";
-    const char     *tmp;
     apr_size_t      len = 0;
     apr_status_t    status;
 
     log(log_ctx, TOTP_LOG_DEBUG, 0,
-        "parse_authn_token: token parsed \"%s\"", token);
+        "parse_authn_token: token parsed %s", totp_redact_token(pool, token));
 
     value = apr_strtok(input, psep, &last);
     if (value != NULL) {
@@ -567,16 +586,14 @@ parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
         }
     } else {
         log(log_ctx, TOTP_LOG_DEBUG, 0,
-            "parse_authn_token: token \"%s\" could not be split", token);
+            "parse_authn_token: token could not be split");
         return false;
     }
 
-    tmp = apr_pencode_base16_binary(pool, *hash, APR_SHA1_DIGESTSIZE,
-                                    APR_ENCODE_COLON, NULL);
     log(log_ctx, TOTP_LOG_DEBUG, 0,
-        "parse_authn_token: token \"%s\" -> time %" APR_TIME_T_FMT
-        ", hash \"%s\"", token, timestamp ? *timestamp : 0L,
-        hash ? tmp : "<NULL>");
+        "parse_authn_token: token %s -> time %" APR_TIME_T_FMT
+        ", hash %s", totp_redact_token(pool, token),
+        timestamp ? *timestamp : 0L, hash ? "<redacted>" : "<NULL>");
 
     return true;
 }

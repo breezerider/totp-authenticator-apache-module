@@ -120,11 +120,9 @@ apachectl restart
 
 ## Troubleshooting
 
-Obviously, check your Apache log file. To get verbose logs comile with `DEBUG_TOTP_AUTH` add this to your site configuration:
-
-```
-LogLevel authn_totp_module:debug
-```
+Obviously, check your Apache log file. Debug logging historically exposed
+credentials (shared secrets, TOTP codes, session tokens, passwords); the module
+now redacts them, so no credential value appears in the log.
 
 One very important thing is to make sure you have proper time synchronization. Use of a service such as NTP is highly recommended. Using a larger window of concurrently valid codes can help compensate for slop in time sync. A backward wall-clock step may expire a fresh cookie early; that is a safe failure — the client re-authenticates.
 

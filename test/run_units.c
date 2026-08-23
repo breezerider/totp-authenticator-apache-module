@@ -21,7 +21,6 @@
 static const char *expected_fail[] = {
     "F3_",
     "F4_",
-    "F5_",
     "F6_",
     "F7_",
     NULL

@@ -79,6 +79,16 @@ bool            token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t exp
  * F2 stub so the F2 unit suite exercises this real implementation. */
 #define TOTP_HAS_F2_FIX
 
+/* F5 (secret & log hygiene): full redaction helpers. Defined here so the F5
+ * stub in test/stubs.c drops out and the F5 unit suite exercises the real
+ * implementations. */
+#define TOTP_HAS_F5_FIX
+
+const char     *totp_redact_secret(apr_pool_t *pool, const unsigned char *key,
+                                   apr_size_t len);
+const char     *totp_redact_code(apr_pool_t *pool, unsigned int code);
+const char     *totp_redact_token(apr_pool_t *pool, const char *token);
+
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,

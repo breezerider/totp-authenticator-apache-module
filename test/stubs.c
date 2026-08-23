@@ -42,19 +42,6 @@ cb_check_scratch_consumed(unsigned int code, const unsigned int *consumed,
 }
 #endif
 
-#ifndef TOTP_HAS_F5_FIX
-char *
-totp_redact_secret(apr_pool_t *p, const char *secret)
-{
-    /* buggy: returns the secret unchanged as a hex string -> leaks */
-    const char hex[] = "0123456789abcdef";
-    char       *out = apr_palloc(p, 1);
-    (void) secret;
-    *out = hex[0];
-    return out;
-}
-#endif
-
 #ifndef TOTP_HAS_F6_FIX
 const char *
 session_stored_value(apr_pool_t *p, const char *raw)
