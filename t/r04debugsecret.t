@@ -17,6 +17,19 @@ use Test::More;
 plan tests => 10;
 
 # valid auth -> "access granted", no secret/code (AC4)
+# Dedicated `totpfresh` for the fresh code; see t/TEST — the suite shares one
+# 30-second window but each freshness test needs its own user so an earlier
+# test does not consume the code (TOTPAuthDisallowReuse On).
+#
+# Scan scoping: t/TEST resets only t/state/, NOT the error_log, so the log
+# accumulates lines from every past run. Read only the bytes this test appends
+# (snapshot the size before the requests) so cross-run entries and Apache's
+# own microsecond timestamps (e.g. "...:59.654321") can't false-positive the
+# leak checks below.
+my $cfg_snapshot = Apache::Test::config();
+my $log          = $cfg_snapshot->error_log;
+my $pos          = -s $log;
+
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua    = Apache::TestRequest::user_agent();
@@ -36,8 +49,13 @@ my $bad = GET '/protected/', username => 'testuser', password => '654321';
 ok $bad->code == 401, 'invalid code -> 401';
 
 my $cfg  = Apache::Test::config();
-my $log  = $cfg->error_log;
-my $body = do { local (@ARGV, $/) = ($log); my $x = <>; $x };
+my $body = "";
+if (-f $log) {
+    open my $fh, '<', $log or die "cannot open error_log $log: $!";
+    seek $fh, $pos, 0;
+    $body = do { local $/; <$fh> };
+    close $fh;
+}
 
 ok defined($body), 'error_log readable';
 ok $body =~ /access granted/, 'valid auth logged "access granted"';

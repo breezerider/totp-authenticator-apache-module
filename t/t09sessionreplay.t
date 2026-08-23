@@ -17,11 +17,15 @@ use TOTP;
 plan tests => 4;
 
 # 1) valid session cookie replayed on same server -> 2xx (socache-served)
+# Dedicated `t09fresh` user: `t05validcookie.t` runs earlier in the same
+# 30-second window against the shared `cookiefresh` user, consuming its TOTP
+# code (TOTPAuthDisallowReuse On). This test needs a fresh code to mint a
+# session cookie, so it uses its own user.
 my $code = TOTP::code(undef, int(time() / 30));
 Apache::TestRequest::user_agent(reset => 1, cookie_jar => {});
 my $ua    = Apache::TestRequest::user_agent();
 my $first = GET '/protected/',
-    username => 'cookiefresh',
+    username => 't09fresh',
     password => $code;
 ok $first->code == 200, "first Basic auth with valid TOTP -> 200";
 

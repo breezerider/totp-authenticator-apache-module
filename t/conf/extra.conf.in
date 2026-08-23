@@ -50,6 +50,26 @@ TOTPAuthSessionCache shmcb
     </RequireAll>
 </Directory>
 
+# Rate-limit opt-out Directory for T12 (D3 F3): TOTPAuthRateLimitDefault 0 0
+# disables the server floor, so per-user RATE_LIMIT is unthrottled here. Kept
+# separate from the default-on /protected/ so the default-on brute-force AC stays
+# honest.
+<Directory "@serverroot@/htdocs/protected/ratelimitoff">
+    AuthType Basic
+    AuthName "TOTP test ratelimit-off area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
 # Short-expiry Directory for R02 (session cookie replay after expiry).
 # Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
 <Directory "@serverroot@/htdocs/protected/shortexpiry">
