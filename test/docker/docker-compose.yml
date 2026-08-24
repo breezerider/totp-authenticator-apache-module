@@ -2,7 +2,7 @@ services:
   totp-auth:
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: test/docker/Dockerfile
     image: totp-auth-apache:2.4.67
     container_name: totp-auth-test
     restart: unless-stopped

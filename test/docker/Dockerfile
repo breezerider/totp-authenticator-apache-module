@@ -23,7 +23,8 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 # runtime image
 FROM httpd:2.4.67
 
-# sample TOTP user config: secret base32 TVANQ4XMI2TH4ISBFJXZMD67BU
+# test-only sample TOTP user config: secret base32 TVANQ4XMI2TH4ISBFJXZMD67BU
+# (test fixture secret — publicly known, do NOT deploy; runtime user file: test/docker/totp/users/testuser)
 RUN mkdir -p /etc/totp-auth-tokens /etc/totp-auth-state && \
     chown -R www-data:www-data /etc/totp-auth-tokens /etc/totp-auth-state && \
     chmod 755 /etc/totp-auth-tokens
@@ -35,14 +36,14 @@ COPY --from=build /src/build/mod_authn_totp.so \
 
 # sample Google-Authenticator-style user config ("testuser") bound to the secret
 # (base32 secret, unused here; scratch code follows the user format)
-COPY docker/totp/users/testuser /etc/totp-auth-tokens/testuser
+COPY test/docker/totp/users/testuser /etc/totp-auth-tokens/testuser
 RUN chown root:www-data /etc/totp-auth-tokens/testuser && chmod 640 /etc/totp-auth-tokens/testuser
 
 # site config: enable module, protect a directory with totp Basic auth
-COPY docker/totp/site.conf /usr/local/apache2/conf/extra/totp-site.conf
+COPY test/docker/totp/site.conf /usr/local/apache2/conf/extra/totp-site.conf
 RUN echo 'Include conf/extra/totp-site.conf' >> /usr/local/apache2/conf/httpd.conf
 
 # "It works!" page
-COPY docker/totp/htdocs/protected/index.html /usr/local/apache2/htdocs/protected/index.html
+COPY test/docker/totp/htdocs/protected/index.html /usr/local/apache2/htdocs/protected/index.html
 
 EXPOSE 80
