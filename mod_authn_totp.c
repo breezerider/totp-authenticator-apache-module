@@ -712,9 +712,12 @@ consume_scratch_code(request_rec *r, const char *user, totp_auth_config_rec *con
                      totp_user_config *totp_config, unsigned int code)
 {
     int res = 0;
-    /* must return whether the consumed record was durably persisted; the
-     * caller refuses access if it was not. */
-    return run_scratch_op(r, user, conf, totp_config, code, true, &res);
+    /* Return the semantic "newly persisted" result — succeed only when the
+     * scratch code was durably recorded AND was not already present. I/O
+     * failure (run_scratch_op -> false) is fail-closed -> false. */
+    if (!run_scratch_op(r, user, conf, totp_config, code, true, &res))
+        return false;
+    return (res == 0);
 }
 
 /* Authentication Functions */

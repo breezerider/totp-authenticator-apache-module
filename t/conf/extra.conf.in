@@ -89,6 +89,27 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
+# Disallow-reuse opt-out Directory for E2 (R05): TOTPAuthDisallowReuse off lets
+# a captured scratch code be submitted N times concurrently; consume_scratch_code
+# must deny every replay after the first (semantic res==0). Dedicated
+# /protected/reuseoffscratch/ htdocs + dedicated scratchreuse fixture user so the
+# permanent .scratch-consumed record is not shared with any other test.
+<Directory "@serverroot@/htdocs/protected/reuseoffscratch">
+    AuthType Basic
+    AuthName "TOTP test-reuseoffscratch area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse off
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
 # Short-expiry Directory for R02 (session cookie replay after expiry).
 # Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
 <Directory "@serverroot@/htdocs/protected/shortexpiry">
