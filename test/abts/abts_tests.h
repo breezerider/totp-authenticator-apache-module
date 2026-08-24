@@ -31,6 +31,10 @@ abts_suite *G7_cb_check_code(abts_suite *suite);
 abts_suite *G8_cb_verify_code(abts_suite *suite);
 abts_suite *G9_cb_rate_limit(abts_suite *suite);
 abts_suite *G10_config_parser_null_guard(abts_suite *suite);
+abts_suite *G11_second_factor(abts_suite *suite);
+abts_suite *G11_sf_field_routing(abts_suite *suite);
+abts_suite *G11_sf_gate(abts_suite *suite);
+abts_suite *G11_sf_resume(abts_suite *suite);
 
 /* Red suites: desired behavior against stubs (expected to fail). */
 abts_suite *F1_lock_taken(abts_suite *suite);
@@ -80,7 +84,11 @@ const struct testlist {
     {F3_rating_limit_off_none},
     {F7_disallow_reuse_on},
     {F7_disallow_reuse_off},
-    {G10_config_parser_null_guard}
+    {G10_config_parser_null_guard},
+    {G11_second_factor},
+    {G11_sf_field_routing},
+    {G11_sf_gate},
+    {G11_sf_resume}
 };
 
 #endif /* APR_TEST_INCLUDES */

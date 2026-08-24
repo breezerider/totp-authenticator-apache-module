@@ -1033,3 +1033,156 @@ G10_config_parser_null_guard(abts_suite *suite)
     abts_run_test(suite, G10_rate_limit_partial, NULL);
     return suite;
 }
+
+/* ---- G11_second_factor (totp-second-factor) ------------------------------- */
+
+static int sf_spy_pw_calls = 0, sf_spy_otp_calls = 0;
+static int sf_pw_rc = TOTP_AUTH_GRANTED, sf_otp_rc = TOTP_AUTH_GRANTED;
+static void
+sf_reset(int pw_rc, int otp_rc)
+{
+    sf_spy_pw_calls = 0; sf_spy_otp_calls = 0;
+    sf_pw_rc = pw_rc; sf_otp_rc = otp_rc;
+}
+static int
+sf_pw_cb(const char *u, const char *c, void *v)
+{ (void) u; (void) c; (void) v; sf_spy_pw_calls++; return sf_pw_rc; }
+static int
+sf_otp_cb(const char *u, const char *c, void *v)
+{ (void) u; (void) c; (void) v; sf_spy_otp_calls++; return sf_otp_rc; }
+
+static void
+G11_sf_and_walk_case(abts_case *tc, void *data)
+{
+    int i, rc;
+    static const int non_grant[] = { TOTP_AUTH_DENIED, TOTP_AUTH_USER_NOT_FOUND,
+                                     TOTP_AUTH_GENERAL_ERROR };
+    (void) data;
+
+    sf_reset(TOTP_AUTH_GRANTED, TOTP_AUTH_GRANTED);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_GRANTED, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+
+    sf_reset(TOTP_AUTH_GRANTED, TOTP_AUTH_DENIED);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_DENIED, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+
+    sf_reset(TOTP_AUTH_DENIED, TOTP_AUTH_GRANTED);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_DENIED, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+
+    for (i = 0; i < 3; ++i) {
+        sf_reset(non_grant[i], non_grant[i]);
+        rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+        ABTS_INT_EQUAL(tc, non_grant[i], rc);
+        ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+        ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+    }
+
+    sf_reset(TOTP_AUTH_GRANTED, TOTP_AUTH_USER_FOUND);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_USER_FOUND, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+}
+abts_suite *
+G11_second_factor(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G11_second_factor");
+    abts_run_test(suite, G11_sf_and_walk_case, NULL);
+    return suite;
+}
+
+static void
+G11_sf_field_routing_case(abts_case *tc, void *data)
+{
+    totp_form_pair pairs[] = {
+        { "httpd_password", "s3cret" },
+        { "otp", "123456" },
+    };
+    const char *v;
+    (void) data;
+
+    v = totp_form_kv(pairs, 2, "httpd_password");
+    ABTS_TRUE(tc, v && strcmp(v, "s3cret") == 0);
+    v = totp_form_kv(pairs, 2, "otp");
+    ABTS_TRUE(tc, v && strcmp(v, "123456") == 0);
+
+    /* custom pw field: prefer it; the default httpd_password is absent */
+    {
+        totp_form_pair c[] = { { "custom_pw", "pw3sco" }, { "otp", "123456" } };
+        v = totp_form_kv(c, 2, "custom_pw");
+        ABTS_TRUE(tc, v && strcmp(v, "pw3sco") == 0);
+        v = totp_form_kv(c, 2, "httpd_password");
+        ABTS_TRUE(tc, v == NULL);
+    }
+    /* custom otp field */
+    {
+        totp_form_pair c2[] = { { "httpd_password", "s3cret" }, { "custom_otp", "654321" } };
+        v = totp_form_kv(c2, 2, "custom_otp");
+        ABTS_TRUE(tc, v && strcmp(v, "654321") == 0);
+    }
+    /* absent */
+    v = totp_form_kv(pairs, 2, "nope");
+    ABTS_TRUE(tc, v == NULL);
+}
+abts_suite *
+G11_sf_field_routing(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G11_sf_field_routing");
+    abts_run_test(suite, G11_sf_field_routing_case, NULL);
+    return suite;
+}
+
+static void
+G11_sf_gate_case(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_TRUE(tc, totp_sf_should_install(true, true, true));
+    ABTS_TRUE(tc, !totp_sf_should_install(false, true, true));
+    ABTS_TRUE(tc, !totp_sf_should_install(false, false, true));
+    ABTS_TRUE(tc, !totp_sf_should_install(false, true, false));
+    ABTS_TRUE(tc, !totp_sf_should_install(true, false, true));
+    ABTS_TRUE(tc, !totp_sf_should_install(true, true, false));
+}
+abts_suite *
+G11_sf_gate(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G11_sf_gate");
+    abts_run_test(suite, G11_sf_gate_case, NULL);
+    return suite;
+}
+
+static void
+G11_sf_resume_case(abts_case *tc, void *data)
+{
+    int rc;
+    (void) data;
+    sf_reset(TOTP_AUTH_GRANTED, TOTP_AUTH_GRANTED);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_GRANTED, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+
+    sf_reset(TOTP_AUTH_DENIED, TOTP_AUTH_GRANTED);
+    rc = totp_second_walk("u", sf_pw_cb, NULL, sf_otp_cb, NULL);
+    ABTS_INT_EQUAL(tc, TOTP_AUTH_DENIED, rc);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_pw_calls);
+    ABTS_INT_EQUAL(tc, 1, sf_spy_otp_calls);
+
+    /* unset (C8): the second walk is not entered; the pure door returns false */
+    ABTS_TRUE(tc, !totp_sf_should_install(false, true, true));
+}
+abts_suite *
+G11_sf_resume(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G11_sf_resume");
+    abts_run_test(suite, G11_sf_resume_case, NULL);
+    return suite;
+}

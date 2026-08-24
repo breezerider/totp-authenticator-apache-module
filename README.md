@@ -127,6 +127,71 @@ TOTPAuthRateLimitDefault 5 300 # optional, default 5 300; '0 0' disables the ser
 </VirtualHost>
 ```
 
+### totp-second-factor (form login AND-walk)
+
+Optional second-factor authentication AND-combines a primary credential
+provider (e.g. `mod_authn_file`) with TOTP verification via three directives.
+When the primary is set, a successful login requires **both** the provider's
+credential and a valid TOTP code.
+
+| Directive | Args | Default | Purpose |
+|-----------|------|---------|---------|
+| `TOTPAuthSecondFactorAuth` | `<provider>` | unset (disabled) | AND-combine this authn provider (e.g. `file`) with TOTP. Resolved at config-parse time; config fails if the provider module is not loaded. |
+| `TOTPAuthFormPassword` | `<field>` | `httpd_password` | POST form field carrying the second-factor password. |
+| `TOTPAuthFormOTP` | `<field>` | `otp` | POST form field carrying the TOTP/scratch code. |
+
+`AuthType` must be `form` (mod_auth_form) so the browser presents a login
+form POSTing `httpd_username`, `httpd_password` and `otp` to the handler.
+`mod_auth_form` + `mod_session` + `mod_session_crypto` + the named provider
+module (e.g. `mod_authn_file`) are **required when a second factor is set**;
+the module is fail-closed and `configtest` errors if the provider module is
+absent. When `TOTPAuthSecondFactorAuth` is unset the module works exactly as
+before (Basic auth, call arg = TOTP code) and none of those modules are needed.
+
+```apache
+LoadModule authn_totp_module      .../mod_authn_totp.so
+LoadModule auth_form_module       .../mod_auth_form.so
+LoadModule authn_file_module      .../mod_authn_file.so
+LoadModule session_module         .../mod_session.so
+LoadModule session_cookie_module  .../mod_session_cookie.so
+LoadModule session_crypto_module  .../mod_session_crypto.so
+LoadModule socache_shmcb_module   .../mod_socache_shmcb.so
+
+TOTPAuthSessionCache shmcb
+
+<Location "/protected/mfa">
+    AuthType form
+    AuthName "TOTP reused"
+    AuthFormProvider totp
+    AuthFormLoginRequiredLocation /login.html
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthSecondFactorAuth file
+    TOTPAuthFormPassword httpd_password
+    TOTPAuthFormOTP otp
+    AuthUserFile /path/to/mfa_users.htpasswd
+    TOTPAuthTokenDir /path/to/google_authenticator
+    TOTPAuthStateDir /path/to/state
+    TOTPAuthExpires 360
+    Require valid-user
+    Session On
+    SessionCryptoPassphrase "a-secret-passphrase"
+    SessionCookieName totp path=/
+</Location>
+```
+
+The form HTML must submit `httpd_username`, `httpd_password` and `otp`
+(`x-www-form-urlencoded`). Both factors are **actively re-verified on every
+request** after login: the TOTP code via the server-side socache (`.codes`),
+and the second-factor password via the named provider using the cleartext
+`mod_auth_form` stores in the encrypted session cookie (`<AuthName>-pw`). When
+`TOTPAuthExpires` elapses the session is rejected and the user re-authenticates.
+
+**Footgun:** if you set `AuthFormFakeBasicAuth on`, `mod_auth_form` injects an
+`Authorization: Basic` header carrying the value of `AuthFormPassword` (both
+factors are verified by this module, but a downstream handler re-authenticating
+against that header sees only the one credential).
+
 5. Enable the `authn_totp`:
 
 ```

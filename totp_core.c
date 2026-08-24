@@ -753,3 +753,43 @@ parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
 
     return true;
 }
+
+/* Second-factor AND-walk (totp-second-factor). Curried via function pointers
+ * so the pure decision logic is unit-testable without httpd. Short-circuits on
+ * the FIRST non-grant result, but always invokes both callbacks exactly once. */
+int
+totp_second_walk(const char *user,
+                 totp_check_fn pw_check, void *pw_ctx,
+                 totp_check_fn otp_check, void *otp_ctx)
+{
+    int pw_rc = TOTP_AUTH_GRANTED;
+    int otp_rc = TOTP_AUTH_GRANTED;
+    if (pw_check)
+        pw_rc = pw_check(user, NULL, pw_ctx);
+    if (otp_check)
+        otp_rc = otp_check(user, NULL, otp_ctx);
+    if (pw_rc != TOTP_AUTH_GRANTED)
+        return pw_rc;
+    if (otp_rc != TOTP_AUTH_GRANTED)
+        return otp_rc;
+    return TOTP_AUTH_GRANTED;
+}
+
+const char *
+totp_form_kv(const totp_form_pair *pairs, int n, const char *name)
+{
+    int i;
+    if (!pairs || !name)
+        return NULL;
+    for (i = 0; i < n; ++i) {
+        if (pairs[i].name && strcmp(pairs[i].name, name) == 0)
+            return pairs[i].value;
+    }
+    return NULL;
+}
+
+bool
+totp_sf_should_install(bool second_factor_set, bool is_post, bool form_encoded)
+{
+    return second_factor_set && is_post && form_encoded;
+}

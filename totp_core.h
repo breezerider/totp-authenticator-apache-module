@@ -154,4 +154,35 @@ bool            parse_authn_token_pure(apr_pool_t *pool, totp_log_fn log, void *
                                        const char *token, apr_time_t *timestamp,
                                        unsigned char **hash);
 
+/* ---- Second-factor AND-walk seam (totp-second-factor). --------------------
+ * An "authn result" is an int so the module's authn_status maps directly
+ * (AUTH_DENIED=0, AUTH_GRANTED=1, AUTH_USER_FOUND=2, AUTH_USER_NOT_FOUND=3,
+ * AUTH_GENERAL_ERROR=4). The module passes Apache provider adapters; the unit
+ * binary passes mocks. Defined here so mod_auth.h stays out of the APR-only
+ * unit link set. */
+#define TOTP_AUTH_DENIED         0
+#define TOTP_AUTH_GRANTED        1
+#define TOTP_AUTH_USER_FOUND     2
+#define TOTP_AUTH_USER_NOT_FOUND 3
+#define TOTP_AUTH_GENERAL_ERROR  4
+
+typedef int (*totp_check_fn)(const char *user, const char *cred, void *ctx);
+
+/* AND-walk: calls pw_check then otp_check, each exactly once. Returns
+ * TOTP_AUTH_GRANTED only if BOTH return TOTP_AUTH_GRANTED; otherwise returns
+ * the first non-grant status (C9 short-circuit). Always invokes both. */
+int             totp_second_walk(const char *user,
+                                 totp_check_fn pw_check, void *pw_ctx,
+                                 totp_check_fn otp_check, void *otp_ctx);
+
+/* Form key/value pair (form-field routing); linear scan of a pair array. */
+typedef struct { const char *name; const char *value; } totp_form_pair;
+const char     *totp_form_kv(const totp_form_pair *pairs, int n, const char *name);
+
+/* Insert-filter self-gate predicate (C5/C6). true only when all three hold:
+ * second factor set AND POST AND form-urlencoded. */
+bool            totp_sf_should_install(bool second_factor_set, bool is_post,
+                                       bool form_encoded);
+#define TOTP_HAS_SF_FIX
+
 #endif /* TOTP_CORE_H */

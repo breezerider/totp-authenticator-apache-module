@@ -34,8 +34,12 @@
 #include "http_core.h"          /* for ap_auth_name */
 #include "http_request.h"
 
+#include "util_filter.h"        /* for ap_register_input_filter, ap_filter_t */
+
 #include "ap_socache.h"         /* for the socache provider vtable */
 #include "ap_provider.h"        /* for ap_lookup_provider */
+
+#include "apr_buckets.h"        /* for apr_bucket_*, apr_brigade_* */
 
 #include "apr_general.h"
 #include "apr_time.h"           /* for apr_time_t */
@@ -76,6 +80,13 @@ static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
 static ap_socache_provider_t *totp_session_provider = NULL;
 static ap_socache_instance_t *totp_session_instance   = NULL;
 
+/* Second-factor side-cache filter recs (totp-second-factor). `filter_rec`
+ * is the snapshot input filter installed on the body read; `parse_rec` is the
+ * throwaway replay filter that serves the cached brigade to ap_parse_form_data.
+ */
+static ap_filter_rec_t *mfa_body_cache_filter_rec = NULL;
+static ap_filter_rec_t *mfa_body_cache_parse_rec  = NULL;
+
 /* Helper functions */
 
 /* Module configuration */
@@ -88,6 +99,11 @@ typedef struct {
     unsigned int    default_rate_limit_count;
     apr_time_t      default_rate_limit_seconds;
     char           *session_cache_provider;
+    const authn_provider *second_factor_provider; /* NULL when unset */
+    char           *second_factor_password_field; /* default "httpd_password" */
+    char           *second_factor_otp_field;      /* default "otp" */
+    apr_size_t      mfa_form_size;               /* default 8192 */
+    bool            second_factor_set;
 } totp_auth_config_rec;
 
 static void    *
@@ -102,6 +118,11 @@ create_authn_totp_config(apr_pool_t *p, char *d)
     conf->default_rate_limit_count = 5;
     conf->default_rate_limit_seconds = 300; /* plain seconds */
     conf->session_cache_provider = "shmcb";
+    conf->second_factor_provider   = NULL;
+    conf->second_factor_password_field = "httpd_password";
+    conf->second_factor_otp_field       = "otp";
+    conf->mfa_form_size            = 8192;
+    conf->second_factor_set        = false;
 
     return conf;
 }
@@ -156,6 +177,20 @@ set_totp_auth_config_rate_limit(cmd_parms *cmd, void *offset,
     return NULL;
 }
 
+static const char *
+set_totp_second_factor_provider(cmd_parms *cmd, void *mconfig, const char *name)
+{
+    totp_auth_config_rec *conf = (totp_auth_config_rec *) mconfig;
+    conf->second_factor_provider =
+        ap_lookup_provider(AUTHN_PROVIDER_GROUP, name, AUTHN_PROVIDER_VERSION);
+    if (!conf->second_factor_provider)
+        return apr_psprintf(cmd->pool,
+            "TOTPAuthSecondFactorAuth: authn provider '%s' not loaded "
+            "(load its module, e.g. mod_authn_file)", name);
+    conf->second_factor_set = true;
+    return NULL;
+}
+
 static const command_rec authn_totp_cmds[] = {
     AP_INIT_TAKE1("TOTPAuthTokenDir", set_totp_auth_config_path,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, tokenDir),
@@ -181,6 +216,18 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, session_cache_provider),
                   RSRC_CONF,
                   "socache provider module (default shmcb)"),
+    AP_INIT_TAKE1("TOTPAuthSecondFactorAuth", set_totp_second_factor_provider,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, second_factor_provider),
+                  OR_AUTHCFG,
+                  "Primary authn provider to AND-combine with TOTP"),
+    AP_INIT_TAKE1("TOTPAuthFormPassword", ap_set_string_slot,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, second_factor_password_field),
+                  OR_AUTHCFG,
+                  "POST form field name carrying the second-factor password"),
+    AP_INIT_TAKE1("TOTPAuthFormOTP", ap_set_string_slot,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, second_factor_otp_field),
+                  OR_AUTHCFG,
+                  "POST form field name carrying the TOTP/scratch code"),
     {NULL}
 };
 
@@ -722,7 +769,157 @@ consume_scratch_code(request_rec *r, const char *user, totp_auth_config_rec *con
 
 /* Authentication Functions */
 
-static          authn_status
+/* ---- Second-factor body side-cache filters (totp-second-factor). ----------
+ * mod_auth_form reads the POST form via a subrequest (rr), which inherits the
+ * main request's input_filters (make_sub_req, request.c:2056), then at
+ * mod_auth_form.c:989 run_insert_filter(rr) installs per-location filters on
+ * the subrequest, and get_form_auth (line 992) reads the body from
+ * rr->input_filters. Our ap_hook_insert_filter callback therefore fires for
+ * BOTH the main request and the mod_auth subrequest; we install the snapshot
+ * filter on whichever request is about to be read. The proxy subrequest flows
+ * forward the POST body through our snapshot filter even though its own method
+ * is GET, so the self-gate must evaluate the ORIGINAL (main) request: config,
+ * method, content-type all from r->main. The snapshot is stored in the MAIN
+ * request's request_config slot (a separate slot from r->kept_body), so the
+ * mod_auth kept_body overwrite (an EMPTY brigade at mod_auth_form.c:1016)
+ * never destroys it. check_password then re-parses the form from that cached
+ * brigade via mfa_replay_parse, NOT the stripped live chain. */
+
+/* snapshot: reads the upstream body and copies raw bytes into the MAIN
+ * request's request_config cache brigade; passes the brigade on untouched. */
+static apr_status_t
+mfa_body_cache_snapshot_filter(ap_filter_t *f, apr_bucket_brigade *b,
+                               ap_input_mode_t mode, apr_read_type_e block,
+                               apr_off_t readbytes)
+{
+    (void) block;
+    request_rec *src = f->r->main ? f->r->main : f->r;
+    apr_status_t rv;
+
+    rv = ap_get_brigade(f->next, b, mode, block, readbytes);
+    if (rv != APR_SUCCESS || mode != AP_MODE_READBYTES)
+        return rv;
+
+    /* lazily create the per-request cache brigade on the MAIN request */
+    apr_bucket_brigade **cache = ap_get_module_config(src->request_config,
+                                                      &authn_totp_module);
+    if (!cache) {
+        cache = apr_pcalloc(src->pool, sizeof(*cache));
+        *cache = apr_brigade_create(src->pool, src->connection->bucket_alloc);
+        ap_set_module_config(src->request_config, &authn_totp_module, cache);
+    }
+    /* copy each non-metadata bucket's bytes into the cache */
+    apr_bucket *e;
+    for (e = APR_BRIGADE_FIRST(b); e != APR_BRIGADE_SENTINEL(b);
+         e = APR_BUCKET_NEXT(e)) {
+        const char *data;
+        apr_size_t  len;
+        if (APR_BUCKET_IS_METADATA(e))
+            continue;
+        if (apr_bucket_read(e, &data, &len, APR_BLOCK_READ) == APR_SUCCESS)
+            apr_brigade_write(*cache, NULL, NULL, data, len);
+    }
+    return rv;
+}
+
+/* Replay filter op: serves the cached body bytes (f->ctx = cache brigade)
+ * exactly once to ap_parse_form_data, then an EOS, so check_password can
+ * re-parse the form from the side-cache WITHOUT touching the stripped live
+ * body chain. never calls upstream (f->next is NULL). */
+static apr_status_t
+mfa_replay_parse(ap_filter_t *f, apr_bucket_brigade *b,
+                 ap_input_mode_t mode, apr_read_type_e block,
+                 apr_off_t readbytes)
+{
+    apr_bucket_brigade *cache = f->ctx;
+    (void) mode; (void) block; (void) readbytes;
+
+    apr_brigade_cleanup(b);
+    if (cache) {
+        /* move the cached body out of the cache brigade (consume once).
+         * cache buckets already hold pool-stable data (snapshot wrote them via
+         * apr_brigade_write), so a straight concat keeps them valid. */
+        APR_BRIGADE_CONCAT(b, cache);
+        f->ctx = NULL;
+        return APR_SUCCESS;
+    }
+    APR_BRIGADE_INSERT_TAIL(b, apr_bucket_eos_create(b->bucket_alloc));
+    return APR_SUCCESS;
+}
+
+/* ap_hook_insert_filter callback (C5/C6). Self-gates on POST + form-urlencoded
+ * + second-factor configured, then installs the snapshot filter. Dedupes via
+ * the cache-existence check on request_config. Does NOT gate on
+ * ap_is_initial_req: the mod_auth subrequest needs our snapshot in its chain
+ * (it inherits r->input_filters at make_sub_req, request.c:2056). Gate inputs
+ * come from the MAIN (original) request — a subrequest is GET. */
+static void
+mfa_insert_filter(request_rec * r)
+{
+    request_rec *main = r->main ? r->main : r;
+    /* dedup: already installed this main request -> return. The cache holder
+     * IS the sentinel: set it (non-NULL) here on first install, before any
+     * body flows, so a second insert on the same main request (main request
+     * + mod_auth_form subrequest both run this callback) is caught reliably.
+     * The snapshot filter then fills the brigade lazily. */
+    if (ap_get_module_config(main->request_config, &authn_totp_module))
+        return;
+    totp_auth_config_rec *conf =
+        ap_get_module_config(main->per_dir_config, &authn_totp_module);
+    int is_post  = (main->method_number == M_POST);
+    int form     = (main->content_type &&
+                    ap_cstr_casecmpn(main->content_type,
+                                     "application/x-www-form-urlencoded", 33) == 0) ? 1 : 0;
+    if (!conf || !conf->second_factor_set)
+        return;                                              /* C6: not installed */
+    if (!totp_sf_should_install(conf->second_factor_set, is_post, form))
+        return;                                            /* C5 gate */
+    /* pre-create the cache-brigade holder on the MAIN request -> it doubles as
+     * the install sentinel (snapshot fills the brigade lazily, see its op). */
+    apr_bucket_brigade **cache = apr_pcalloc(main->pool, sizeof(*cache));
+    *cache = apr_brigade_create(main->pool, main->connection->bucket_alloc);
+    ap_set_module_config(main->request_config, &authn_totp_module, cache);
+    ap_add_input_filter_handle(mfa_body_cache_filter_rec, NULL, r, NULL);
+}
+
+/* Second-factor AND-walk glue (totp-second-factor). The pw factor is checked
+ * via the named provider; the OTP factor is already verified by the enclosing
+ * TOTP block, so its predicate is the pass-through "already granted". */
+struct mfa_pw_arg {
+    request_rec *r;
+    const authn_provider *prov;
+    const char *user;
+    const char *pw;
+};
+
+static int
+mfa_provider_cb(const char *unused, const char *pw, void *v)
+{
+    struct mfa_pw_arg *a = v;
+    (void) unused;
+    (void) pw;
+    return a->prov->check_password(a->r, a->user, a->pw); /* only the pw factor */
+}
+
+static int
+mfa_otp_already_passed(const char *u, const char *c, void *v)
+{ (void) u; (void) c; (void) v; return TOTP_AUTH_GRANTED; }
+
+/* Returns 1 iff the AND-walk over the second-factor provider (AUTH_GRANTED)
+ * passes. When `second_factor_set` is false, always grants (C1/C8). */
+static bool
+mfa_second_factor_grants(request_rec *r, const char *user,
+                         totp_auth_config_rec *conf, const char *pw)
+{
+    if (!conf->second_factor_set || !conf->second_factor_provider)
+        return true;
+    struct mfa_pw_arg a = { r, conf->second_factor_provider, user, pw };
+    int rc = totp_second_walk(user, mfa_provider_cb, &a,
+                              mfa_otp_already_passed, NULL);
+    return (rc == TOTP_AUTH_GRANTED);
+}
+
+static authn_status
 authn_totp_check_password(request_rec *r, const char *user, const char *password)
 {
     totp_auth_config_rec *conf =
@@ -735,6 +932,69 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     unsigned int    totp_code = 0, user_code = 0;
     int             i;
 
+    /* totp-second-factor: extract both credentials from the cached POST body
+     * when a second factor is configured. Otherwise the call arg IS the OTP.
+     * The live body chain was stripped by mod_auth_form (it set r->kept_body
+     * to an EMPTY brigade), so we parse from the side-cache via a throwaway
+     * filter whose op is mfa_replay_parse (serves the cached bytes once). */
+    const char *mfa_pw  = NULL;
+    const char *mfa_otp = NULL;
+    if (conf->second_factor_set) {
+        apr_array_header_t *pairs = NULL;
+        int fc;
+        apr_bucket_brigade **cachep =
+            ap_get_module_config(r->request_config, &authn_totp_module);
+        if (!cachep || !*cachep)
+            return AUTH_DENIED;              /* no cached body -> deny */
+        apr_bucket_brigade *cache = *cachep;
+
+        /* throwaway filter: its op reads the cached brigade, never upstream */
+        ap_filter_t pf;
+        memset(&pf, 0, sizeof(pf));
+        pf.frec  = mfa_body_cache_parse_rec;
+        pf.ctx   = cache;
+        pf.next  = NULL;
+        pf.r     = r;
+        pf.c     = r->connection;
+
+        fc = ap_parse_form_data(r, &pf, &pairs, -1, conf->mfa_form_size);
+        if (fc != OK)
+            return AUTH_DENIED;
+        int n = pairs ? pairs->nelts : 0;
+        totp_form_pair *kv = apr_palloc(r->pool, n * sizeof(*kv));
+        for (i = 0; i < n; ++i) {
+            ap_form_pair_t *p = &APR_ARRAY_IDX(pairs, i, ap_form_pair_t);
+            const char *v = NULL;
+            if (p->value) {
+                char *buf = NULL;
+                apr_size_t blen = 0;
+                if (apr_brigade_pflatten(p->value, &buf, &blen,
+                                         r->pool) == APR_SUCCESS) {
+                    char *s = apr_palloc(r->pool, blen + 1);
+                    memcpy(s, buf, blen);
+                    s[blen] = '\0';
+                    v = s;
+                }
+            }
+            kv[i].name  = p->name;
+            kv[i].value = v;
+        }
+        mfa_pw  = totp_form_kv(kv, n, conf->second_factor_password_field); /* C3 */
+        mfa_otp = totp_form_kv(kv, n, conf->second_factor_otp_field);      /* C4 */
+        if (!mfa_pw || !mfa_otp)
+            return AUTH_DENIED;                /* missing fields -> deny */
+    }
+
+    /* When a second factor is set, the OTP code (and its length) come from the
+     * parsed form field, not the call arg. The call arg `password` semantics
+     * are unchanged in the unset path (C1). */
+    const char *otp_src = password;
+    apr_size_t  otp_len = password_len;
+    if (conf->second_factor_set) {
+        otp_src = mfa_otp;
+        otp_len = strlen(mfa_otp);
+    }
+
     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                   "TOTP BASIC AUTH at timestamp=%" APR_TIME_T_FMT " totp_timestamp=%"
                   APR_TIME_T_FMT, timestamp, totp_timestamp);
@@ -746,9 +1006,10 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
         return AUTH_USER_NOT_FOUND;
     }
 
-    /* validate password */
-    if ((password_len == 6) || (password_len == 8)) {
-        if (!is_digit_str(password)) {
+    /* validate the OTP credential (from the form field when a second factor is
+     * set, else the call arg) */
+    if ((otp_len == 6) || (otp_len == 8)) {
+        if (!is_digit_str(otp_src)) {
             ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                           "password contains non-digit characters");
             return AUTH_DENIED;
@@ -785,9 +1046,9 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     }
 
     /* TOTP Authentication */
-    user_code = (unsigned int) apr_atoi64(password);
+    user_code = (unsigned int) apr_atoi64(otp_src);
     /* TOTP codes */
-    if (password_len == 6) {
+    if (otp_len == 6) {
         for (i = -(totp_config->window_size); i <= (totp_config->window_size); ++i) {
             totp_code = generate_totp_code(totp_timestamp + i, totp_config);
 
@@ -795,6 +1056,14 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                           "validating code timestamp=%" APR_TIME_T_FMT, timestamp);
 
             if (totp_code == user_code) {
+                /* second-factor AND-walk: named provider must also grant.
+                 * Checked BEFORE invalidating the code so a wrong second-factor
+                 * password does not burn the valid TOTP code for this window. */
+                if (!mfa_second_factor_grants(r, user, conf, mfa_pw)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "second-factor auth failed for user \"%s\"", user);
+                    return AUTH_DENIED;
+                }
                 if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
                     if (is_session_cookie_available()) {
                         token =
@@ -829,9 +1098,17 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                           "validating scratch code");
 
             if (totp_config->scratch_codes[i] == user_code) {
+                /* second-factor AND-walk: named provider must also grant.
+                 * Checked BEFORE invalidating/consuming so a wrong second-factor
+                 * password does not burn the scratch code. */
+                if (!mfa_second_factor_grants(r, user, conf, mfa_pw)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                  "second-factor auth failed for user \"%s\"", user);
+                    return AUTH_DENIED;
+                }
                 if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
                     /* D4 (F4): fail closed — a scratch grant is only valid once
-                     * its permanent consumed record was durably persisted. A
+                     * its permanent code is durably persisted. A
                      * non-APR_SUCCESS consume (I/O failure, no state dir) denies
                      * rather than leave the code reusable. */
                     if (!consume_scratch_code(r, user, conf, totp_config, user_code)) {
@@ -966,6 +1243,27 @@ authn_totp_check_authn(request_rec *r)
                 }
                 if(verify_totp_code(r, sent_timestamp, sent_user, totp_config,
                                     sent_totp_code, now)) {
+                    /* totp-second-factor: on session-resume re-verify the
+                     * second-factor password via the named provider, reading
+                     * the cleartext mod_auth_form stored in the session. */
+                    if (conf->second_factor_set) {
+                        const char *authname = ap_auth_name(r);
+                        session_rec *z = NULL;
+                        const char *pw = NULL;
+                        ap_session_load_fn(r, &z);
+                        if (!z)
+                            return DECLINED;
+                        ap_session_get_fn(r, z,
+                            apr_psprintf(r->pool, "%s-pw", authname), &pw);
+                        if (!pw || !*pw)
+                            return DECLINED;   /* no stored pw / empty -> deny */
+                        if (!mfa_second_factor_grants(r, sent_user, conf, pw)) {
+                            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                "authn_totp_check_authn: second-factor re-check failed user \"%s\"",
+                                sent_user);
+                            return DECLINED;   /* C7 either-fails-deny */
+                        }
+                    }
                     if (sent_user) r->user = (char *) sent_user;   /* F10 */
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                                 "authn_totp_check_authn: access granted to user \"%s\"",
@@ -1069,6 +1367,17 @@ register_hooks(apr_pool_t *p)
                         AP_AUTH_INTERNAL_PER_CONF);
 
     ap_hook_post_config(authn_totp_post_config, NULL, NULL, APR_HOOK_MIDDLE);
+
+    /* Second-factor body side-cache (C5/C6): register + install the snapshot
+     * input filter at APR_HOOK_LAST so it runs after other insert_filter
+     * hooks (mod_auth_form), catching the subrequest body read. */
+    mfa_body_cache_filter_rec = ap_register_input_filter(
+        "mfa_body_cache", mfa_body_cache_snapshot_filter,
+        NULL, AP_FTYPE_RESOURCE);
+    mfa_body_cache_parse_rec = ap_register_input_filter(
+        "mfa_body_cache_parse", mfa_replay_parse,
+        NULL, AP_FTYPE_RESOURCE);
+    ap_hook_insert_filter(mfa_insert_filter, NULL, NULL, APR_HOOK_LAST);
 
     ap_register_auth_provider(p, AUTHN_PROVIDER_GROUP, "totp",
                               AUTHN_PROVIDER_VERSION, &authn_totp_provider,

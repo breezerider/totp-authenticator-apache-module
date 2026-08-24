@@ -8,6 +8,13 @@ LoadModule authn_totp_module @serverroot@/../build/mod_authn_totp.so
 LoadModule session_module /usr/lib64/apache2-prefork/mod_session.so
 LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.so
 
+# totp-second-factor MFA modules (t16/t17): form login + second-factor provider
+# + encrypted session cookie. Loaded unconditionally; harmless when the
+# TOTPAuthSecondFactorAuth directive below is absent elsewhere.
+LoadModule auth_form_module         /usr/lib64/apache2-prefork/mod_auth_form.so
+LoadModule session_crypto_module    /usr/lib64/apache2-prefork/mod_session_crypto.so
+LoadModule authn_file_module        /usr/lib64/apache2-prefork/mod_authn_file.so
+
 # D6/F6: server-side session cache provider (socache). RSRC_CONF, server level.
 TOTPAuthSessionCache shmcb
 
@@ -127,3 +134,29 @@ TOTPAuthSessionCache shmcb
     Session On
     SessionCookieName totp path=/
 </Directory>
+
+# totp-second-factor MFA test location (t16/t17, IT helper, [human] H1/H2).
+# AuthType form: mod_auth_form reads httpd_username/httpd_password from the
+# POST body; TOTPAuthSecondFactorAuth file AND-combines mod_authn_file (the
+# httpd_password) with the TOTP otp field.
+<Location "/protected/mfa">
+    AuthType form
+    AuthName "TOTP reused"
+    AuthFormProvider totp
+    AuthFormLoginRequiredLocation /login.html
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthSecondFactorAuth file
+    TOTPAuthFormPassword httpd_password
+    TOTPAuthFormOTP otp
+    AuthUserFile @serverroot@/conf/mfa_users.htpasswd
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+
+    Require valid-user
+
+    Session On
+    SessionCryptoPassphrase "plain-mfa-test-secret"
+    SessionCookieName totp path=/
+</Location>
