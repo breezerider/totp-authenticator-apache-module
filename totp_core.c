@@ -36,6 +36,8 @@ totp_generate_session_id(apr_pool_t *pool)
 bool
 is_digit_str(const char *val)
 {
+    if (!val)
+        return false;
     const char     *tmp = val;
     for (; *tmp; ++tmp)
         if (!apr_isdigit(*tmp))
@@ -320,17 +322,30 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                     user_config->disallow_reuse_set = true;
                 } else if (0 == apr_strnatcmp(token, "WINDOW_SIZE")) {
                     token = apr_strtok(NULL, psep, &last);
+                    if (!token) {
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: missing value for WINDOW_SIZE at line %d",
+                            line_no);
+                        continue;
+                    }
 
-                    if (!is_digit_str(token))
+                    if (!is_digit_str(token)) {
                         log(log_ctx, TOTP_LOG_ERR, 0,
                             "read_user_config: window size value \"%s\" contains invalid characters at line %d",
                             token, line_no);
-                    else
+                    } else
                         user_config->window_size =
                             max(0, min(apr_atoi64(token), 32));
                 } else if (0 == apr_strnatcmp(token, "RATE_LIMIT")) {
                     user_config->rate_limit_set = true;
                     token = apr_strtok(NULL, psep, &last);
+                    if (!token) {
+                        user_config->rate_limit_set = false;
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: missing count for RATE_LIMIT at line %d",
+                            line_no);
+                        continue;
+                    }
 
                     if (!is_digit_str(token))
                         log(log_ctx, TOTP_LOG_ERR, 0,
@@ -341,6 +356,14 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                             max(0, apr_atoi64(token));
 
                     token = apr_strtok(NULL, psep, &last);
+                    if (!token) {
+                        user_config->rate_limit_count = 0;
+                        user_config->rate_limit_set = false;
+                        log(log_ctx, TOTP_LOG_ERR, 0,
+                            "read_user_config: missing seconds for RATE_LIMIT at line %d",
+                            line_no);
+                        continue;
+                    }
 
                     if (!is_digit_str(token)) {
                         user_config->rate_limit_count = 0;

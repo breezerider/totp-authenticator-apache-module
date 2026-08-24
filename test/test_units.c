@@ -953,3 +953,83 @@ F8_ct_memcmp(abts_suite *suite)
     abts_run_test(suite, F8_ct_memcmp_case, NULL);
     return suite;
 }
+
+/* ---- G10_config_parser_null_guard --------------------------------------- */
+
+static void
+write_cfg(const char *user, const char *content)
+{
+    apr_file_t *f;
+    apr_status_t st;
+    const char *path = apr_pstrcat(p, temp_dir, "/", user, NULL);
+    (void) apr_file_remove(path, p);
+    st = apr_file_open(&f, path,
+                       APR_FOPEN_WRITE | APR_FOPEN_CREATE | APR_FOPEN_TRUNCATE,
+                       APR_UREAD | APR_UWRITE, p);
+    if (st != APR_SUCCESS)
+        return;
+    apr_file_write(f, content, &(apr_size_t){strlen(content)});
+    apr_file_close(f);
+}
+
+/* case (a): AC1 — is_digit_str(NULL) == false, no NULL deref */
+static void
+G10_null_guard_direct(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_TRUE(tc, !is_digit_str(NULL));
+}
+
+/* case (b): AC2 — " WINDOW_SIZE\n; parse ok, window_size==0, ERR logged */
+static void
+G10_window_size_missing(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("e1_ws", "\" WINDOW_SIZE\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL, "e1_ws", temp_dir);
+    ABTS_PTR_NOTNULL(tc, cfg);
+    ABTS_INT_EQUAL(tc, 0, cfg->window_size);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* case (c): AC3 — " RATE_LIMIT\n; both fields 0, ERR logged */
+static void
+G10_rate_limit_missing(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("e1_rl", "\" RATE_LIMIT\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL, "e1_rl", temp_dir);
+    ABTS_PTR_NOTNULL(tc, cfg);
+    ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
+    ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* case (d): AC4 — partial " RATE_LIMIT 5\n; BOTH fields reset to 0 */
+static void
+G10_rate_limit_partial(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("e1_rlp", "\" RATE_LIMIT 5\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL, "e1_rlp", temp_dir);
+    ABTS_PTR_NOTNULL(tc, cfg);
+    ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
+    ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
+    ASSERT_WARNS(tc, 1);
+}
+abts_suite *
+G10_config_parser_null_guard(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G10_config_parser_null_guard");
+    abts_run_test(suite, G10_null_guard_direct, NULL);
+    abts_run_test(suite, G10_window_size_missing, NULL);
+    abts_run_test(suite, G10_rate_limit_missing, NULL);
+    abts_run_test(suite, G10_rate_limit_partial, NULL);
+    return suite;
+}
