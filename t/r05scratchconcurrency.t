@@ -7,6 +7,7 @@ use warnings FATAL => 'all';
 
 use Apache::TestRequest;
 use Test::More;
+
 plan tests => 4;
 
 my $code1 = '12345678';   # first-use scratch for fixture user 'scratchreuse'

@@ -103,6 +103,7 @@ TOTPAuthSessionCache shmcb
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
     TOTPAuthDisallowReuse off
+    TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
 
