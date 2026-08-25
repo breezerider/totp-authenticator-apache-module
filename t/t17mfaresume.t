@@ -19,18 +19,15 @@ my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
 # clean cookie jar so a single login's session is the only one carried
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
-my $ua = Apache::TestRequest::user_agent();
 
-my $login = $ua->post(
-    '/protected/mfa/',
-    Content_Type => 'application/x-www-form-urlencoded',
-    Content      => 'httpd_username=mfa'
-                  . '&httpd_password=correct-password'
-                  . "&otp=$code",
-);
+my $login = POST '/protected/mfa/',
+    content => 'httpd_username=mfa'
+             . '&httpd_password=correct-password'
+             . "&otp=$code",
+    content_type => 'application/x-www-form-urlencoded';
 ok $login->code == 200, "MFA login grants 2xx";
 
 # the POST above consumed the fresh code; the session cookie now carries the
 # (still-valid) previously stored otp, so resume must not re-POST a new code.
-my $resume = $ua->get('/protected/mfa/');
+my $resume = GET '/protected/mfa/';
 ok $resume->code == 200, "GET with session cookie resumes without re-prompt";

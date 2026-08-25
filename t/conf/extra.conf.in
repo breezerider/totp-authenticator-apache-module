@@ -14,6 +14,8 @@ LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.s
 LoadModule auth_form_module         /usr/lib64/apache2-prefork/mod_auth_form.so
 LoadModule session_crypto_module    /usr/lib64/apache2-prefork/mod_session_crypto.so
 LoadModule authn_file_module        /usr/lib64/apache2-prefork/mod_authn_file.so
+# mod_auth_form requires mod_request (AH02618) for its form-body handling.
+LoadModule request_module           /usr/lib64/apache2-prefork/mod_request.so
 
 # D6/F6: server-side session cache provider (socache). RSRC_CONF, server level.
 TOTPAuthSessionCache shmcb
@@ -143,7 +145,6 @@ TOTPAuthSessionCache shmcb
     AuthType form
     AuthName "TOTP reused"
     AuthFormProvider totp
-    AuthFormLoginRequiredLocation /login.html
     AuthFormPassword httpd_password
     AuthFormUsername httpd_username
     TOTPAuthSecondFactorAuth file
@@ -152,11 +153,71 @@ TOTPAuthSessionCache shmcb
     AuthUserFile @serverroot@/conf/mfa_users.htpasswd
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
+    # Reuse off: t16 and t17 both log in within the same 30s TOTP window, so
+    # the second login would otherwise be rejected as a replay. Reuse
+    # protection is covered by dedicated tests (t10, r03), not this MFA flow.
+    TOTPAuthDisallowReuse off
     TOTPAuthExpires 360
+    TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
 
     Session On
     SessionCryptoPassphrase "plain-mfa-test-secret"
     SessionCookieName totp path=/
+</Location>
+
+# MFA expiry: password (mod_session SessionMaxAge) expires before OTP
+# (TOTPAuthExpires). After SessionMaxAge the session cookie is gone, so the
+# second-factor password is unavailable on resume -> 401 even though the OTP
+# token is still within its window.
+<Location "/protected/mfa/pwfirst">
+    AuthType form
+    AuthName "TOTP mfa pwfirst"
+    AuthFormProvider totp
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthSecondFactorAuth file
+    TOTPAuthFormPassword httpd_password
+    TOTPAuthFormOTP otp
+    AuthUserFile @serverroot@/conf/mfa_users.htpasswd
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthDisallowReuse off
+    TOTPAuthExpires 360
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCryptoPassphrase "plain-mfa-test-secret"
+    SessionCookieName totp path=/
+    SessionMaxAge 3
+</Location>
+
+# MFA expiry: OTP (TOTPAuthExpires) expires before password (mod_session
+# SessionMaxAge). After TOTPAuthExpires the session token is rejected on
+# resume -> 401 even though the session cookie (password) is still present.
+<Location "/protected/mfa/otpfirst">
+    AuthType form
+    AuthName "TOTP mfa otpfirst"
+    AuthFormProvider totp
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthSecondFactorAuth file
+    TOTPAuthFormPassword httpd_password
+    TOTPAuthFormOTP otp
+    AuthUserFile @serverroot@/conf/mfa_users.htpasswd
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthDisallowReuse off
+    TOTPAuthExpires 3
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCryptoPassphrase "plain-mfa-test-secret"
+    SessionCookieName totp path=/
+    SessionMaxAge 360
 </Location>
