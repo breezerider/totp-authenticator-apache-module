@@ -1,0 +1,157 @@
+# AGENTS.md
+
+Compact guidance for OpenCode sessions in this repo. Things that take reading
+multiple files to infer and that an agent would likely guess wrong.
+
+## What this is
+
+Apache httpd loadable module implementing TOTP authentication (Google
+Authenticator compatible) + optional AND-combined second factor (MFA).
+Two source files: `mod_authn_totp.c` (~1463 lines, Apache-facing) and
+`totp_core.c` (~795 lines, APR-only pure logic). Build with CMake. The
+pure core is compiled ONCE as an OBJECT library and linked into both the
+module DSO and the unit test binary — single source of truth, no
+compile-twice. Do not split `totp_core.c` when adding logic the unit
+tests need to cover; put it there and link the new target.
+
+## Build
+
+Out-of-source, into `build/`. `apxs` is query-only
+(`-q INCLUDEDIR/LIBEXECDIR`); `apr-1-config` provides APR flags. Find
+modules live in `cmake/`.
+
+Debian/Ubuntu deps: `apache2-dev`, `libapr1-dev`, `cmake`, C compiler.
+
+```
+rm -rf build && cmake -S . -B build
+cmake --build build -j --target mod_authn_totp
+```
+
+Produces `build/mod_authn_totp.so` (`PREFIX ""` — unversioned). Install:
+
+```
+sudo cmake --build build --target install-module
+```
+
+`scripts/check-A-standalone.sh` builds `test/static_A_totp_smoke.c`
+against `totp_core.c` with APR ONLY (no httpd), proving the pure core has
+no Apache dependency even at link time. Run it when touching `totp_core.c`.
+
+## Tests
+
+Two-tier. Unit (no httpd) + integration (live httpd, env-gated).
+
+### Unit — fast, no Apache required
+
+```
+cmake --build build -j --target test_units run_units
+ctest --test-dir build -R '^unit$' --output-on-failure
+```
+
+`run_units` wraps `test_units` (ABTS suites) and compares actual failures
+against a compile-time expected-fail list in `test/run_units.c:21`
+(`expected_fail[]`). Exit codes (read `run_units.c` before editing):
+
+- 0 = actual failures ⊆ expected (known reds OK)
+- 1 = a suite failed NOT in the expected list (regression)
+- 2 = an expected-fail suite PASSED (list is stale, shrink it)
+
+When a fix turns a previously-red suite green, **shrink `expected_fail[]`
+in the same change** or exit 2 fails the gate.
+
+### Integration — needs live httpd + installed DSO + Perl
+
+```
+ctest --test-dir build -R '^integration$' --output-on-failure
+# or directly:
+perl t/TEST
+```
+
+`t/TEST` (Apache::Test) boots an isolated Apache on port 18080 and runs
+`t/*.t`. Prereqs: `Apache::Test` (CPAN `Apache-Test`),
+`Digest::HMAC_SHA1`, `httpd` in `PATH`, the DSO installed.
+
+`t/TEST` wipes `t/state/` on every run — consumed codes/logins reset so
+prior runs don't poison this one. Don't persist state across runs.
+
+`t/*.t` use plain **Test::More** (not Apache::Test response modules).
+Files starting `r0` are red-TODO style (`Test::More TODO { ... }`,
+exit 0 even when red); `t0*` are green-or-red.
+
+`t/00-cross-check.t` proves the Perl TOTP generator (`t/lib/TOTP.pm`)
+agrees with the C core on RFC 6238 KAT vectors. Standalone:
+`prove -I t/lib t/00-cross-check.t`.
+
+### Privileged-env IT runner
+
+`t/scripts/it-run.py` is a Unix-socket executor: privileged env (root or
+capable user) owns the socket, unprivileged agent drives integration-test
+commands through it. Used for tests that need root-owned `stateDir` or
+`httpd.conf` perms. Stdlib Python only. Don't run it from the agent
+context — it belongs in the privileged shell.
+
+## Fixture conventions
+
+Fixture users live in `t/conf/<username>` (per-user token files). The
+shared secret is RFC 6238 reference key
+`GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` (base32 of ASCII
+`"12345678901234567890"`), matched in `t/lib/TOTP.pm`. The per-user
+files keyed by this secret: `testuser`, `user_reuse`, `user_noreuse`.
+
+`t/scripts/generate_totp.pl` prints the LIVE TOTP for a DIFFERENT
+hardcoded secret (`TVANQ4XMI2TH4ISBFJXZMD67BU`) — test-only, the Docker
+sample uses it; do not use it to seed a real account.
+
+`test/docker/totp/users/testuser` carries a publicly-known secret; that
+is intentional for the sample. Do not "fix" by rotating — it's the
+documented test vector.
+
+`t/conf/extra.conf.in` Directory blocks SHARE `t/state/`. A code burnt
+for a user in `<Directory /protected/>` is burnt for the same user in
+`/protected/reuseoff/` too. Use dedicated usernames when isolation
+matters (pattern: `scratchreuse`, `alignusr`, `totpfresh`).
+
+`t/state/` is wiped by `t/TEST` but `t/conf/` fixtures persist. Adding
+a new fixture user requires editing `t/conf/extra.conf.in` AND creating
+a matching token file in `t/conf/`.
+
+## Source structure
+
+- `mod_authn_totp.c` — Apache-facing: hooks, config, directives,
+  filters, authn providers, state-file wrappers, session (socache).
+- `totp_core.c` — pure APR: TOTP/HMAC generation, token hashing,
+  callback policy (`cb_check_code` / `cb_verify_code` / `cb_rate_limit`
+  / `cb_scratch_consumed`), file helper read-modify-rename, form
+  helpers, sid generation, AND-walk, install gate predicate.
+  Unit-tested via `test/test_units.c` (ABTS). Anything touching `apr_*`
+  but not Apache request config goes here.
+- `totp_core.h` — public API + shared types.
+- `test/stubs.c` — stubs used by the unit harness (no Apache).
+
+## Conventions that differ from defaults
+
+- Tests are the gate for everything: never land a feat/fix without a
+  unit and/or integration test that flips the corresponding red-TODO to
+  green or proves the new behavior green.
+- `docs/ristretto/` (per-project, from the
+  [ristretto](https://github.com/dietrichgebert/ristretto) planning tool)
+  and `.ristretto.json` hold planning state — plans, acceptance
+  criteria, manual-checks, roadmap. `docs/ristretto/plans/archived/`
+  holds shipped plans; consult them as the primary reference for what
+  an existing fix was meant to do and how it was proven.
+
+## When modifying the module
+
+Pure logic goes in `totp_core.c`; Apache-coupled wrappers go in
+`mod_authn_totp.c` via injected lock functions (`totp_lock_fn`,
+`totp_unlock_fn`) and independent logging (`totp_log_fn`). New
+state-file logic should follow this seam so the unit harness reaches
+it without an Apache build.
+
+`apply_defaults` (`totp_core.c`) owns server-wins-when-set for
+`disallow_reuse` and `rate_limit`; do not bypass it when adding new
+per-user config knobs.
+
+Directives follow `TOTPAuth*` prefix and `OR_AUTHCFG`. Time values in
+seconds. `set_totp_auth_form_size` is the template for a rich directive
+handler (digit + non-zero validation, configtest-visible error string).
