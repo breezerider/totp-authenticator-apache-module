@@ -15,11 +15,12 @@ use strict;
 use warnings FATAL => 'all';
 
 use Test::More;
+use Apache::TestRequest;
 use File::Temp qw(tempdir);
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
-plan tests => 2;
+plan tests => 3;
 
 my $httpd = '/usr/sbin/httpd';
 if (! -x $httpd) {
@@ -68,4 +69,27 @@ subtest 'AC11: mod_session_crypto not loaded rejected' => sub {
         '<Location "/sf">    TOTPAuthSecondFactorAuth file    </Location>');
     ok($rc != 0 && $out =~ /mod_session_crypto/,
        "configtest rejects second factor without mod_session_crypto (rc=$rc: $out)");
+};
+
+# E1 — malformed user-config files must not crash the Apache child. Each of the
+# four NULL-guard fixtures parses to a config that never matches a real code, so
+# the module returns a bounded 401 (AUTH_DENIED), not a 5xx / connection reset
+# (child crash). Anonymous against /protected/ mints no credentials, so use a
+# wrong code — same end (401), exercising the parser on the authentication path.
+subtest 'E1: malformed config files -> 401 not 5xx' => sub {
+    binmode STDOUT, ':utf8';
+    my @users = (
+        ['e1nowindow',  'WINDOW_SIZE value missing'],
+        ['e1norate',    'RATE_LIMIT count missing'],
+        ['e1noratesec', 'RATE_LIMIT seconds missing'],
+        ['e1nopass',    'no base32 secret (no passphrase)'],
+    );
+    plan tests => scalar @users;
+    local $TODO = 'E1: malformed config must 401 (NULL-guard), not crash';
+    for my $u (@users) {
+        my ($user, $label) = @$u;
+        my $r = GET "/protected/", username => $user, password => '123456';
+        ok($r->code == 401 || $r->code == 400,
+           "$label: $user -> 401/400 not 5xx (got ".$r->code.")");
+    }
 };
