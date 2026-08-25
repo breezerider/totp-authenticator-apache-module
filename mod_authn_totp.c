@@ -857,18 +857,22 @@ static void
 mfa_insert_filter(request_rec * r)
 {
     request_rec *main = r->main ? r->main : r;
-    /* dedup: already installed this main request -> return. The cache holder
-     * IS the sentinel: set it (non-NULL) here on first install, before any
-     * body flows, so a second insert on the same main request (main request
-     * + mod_auth_form subrequest both run this callback) is caught reliably.
-     * The snapshot filter then fills the brigade lazily. */
-    if (ap_get_module_config(main->request_config, &authn_totp_module))
+    /* Dedup per-request (on r->request_config), NOT on main's: mod_auth_form
+     * reads the POST body from a SUBREQUEST (mod_auth_form.c:983-995) that is
+     * created before our hook runs, so the snapshot must be installed on the
+     * subrequest's own chain too — otherwise the body read never passes
+     * through it and the cache stays empty. Both main and subrequest write to
+     * the shared main-request cache. */
+    if (ap_get_module_config(r->request_config, &authn_totp_module))
         return;
     totp_auth_config_rec *conf =
         ap_get_module_config(main->per_dir_config, &authn_totp_module);
     int is_post  = (main->method_number == M_POST);
-    int form     = (main->content_type &&
-                    ap_cstr_casecmpn(main->content_type,
+    /* content_type is not yet parsed into main->content_type when the
+     * insert_filter hook runs — read the Content-Type header directly. */
+    const char *ct = apr_table_get(main->headers_in, "Content-Type");
+    int form     = (ct &&
+                    ap_cstr_casecmpn(ct,
                                      "application/x-www-form-urlencoded", 33) == 0) ? 1 : 0;
     if (!conf || !conf->second_factor_set)
         return;                                              /* C6: not installed */
@@ -876,10 +880,20 @@ mfa_insert_filter(request_rec * r)
         return;                                            /* C5 gate */
     /* pre-create the cache-brigade holder on the MAIN request -> it doubles as
      * the install sentinel (snapshot fills the brigade lazily, see its op). */
-    apr_bucket_brigade **cache = apr_pcalloc(main->pool, sizeof(*cache));
-    *cache = apr_brigade_create(main->pool, main->connection->bucket_alloc);
-    ap_set_module_config(main->request_config, &authn_totp_module, cache);
-    ap_add_input_filter_handle(mfa_body_cache_filter_rec, NULL, r, NULL);
+    apr_bucket_brigade **cache = ap_get_module_config(main->request_config,
+                                                      &authn_totp_module);
+    if (!cache) {
+        cache = apr_pcalloc(main->pool, sizeof(*cache));
+        *cache = apr_brigade_create(main->pool, main->connection->bucket_alloc);
+        ap_set_module_config(main->request_config, &authn_totp_module, cache);
+    }
+    /* install on THIS request (main or subrequest) so its body read is cached.
+     * Pass r->connection (never NULL): add_any_filter_handle dereferences
+     * c->input_filters when the request's input_filters aliases the
+     * connection's, and a NULL c segfaults there (subrequests alias the
+     * main's input_filters, so this path is hit). */
+    ap_set_module_config(r->request_config, &authn_totp_module, cache);
+    ap_add_input_filter_handle(mfa_body_cache_filter_rec, NULL, r, r->connection);
 }
 
 /* Second-factor AND-walk glue (totp-second-factor). The pw factor is checked
