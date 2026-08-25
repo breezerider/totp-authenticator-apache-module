@@ -54,14 +54,28 @@ def run_cmd(cmd_line):
     return proc.returncode, proc.stdout
 
 
+def safe_send(conn, data):
+    """Send bytes, swallowing a client that vanished mid-write. A broken pipe
+    here must not kill the whole server (it would take down every later
+    integration run with it). Warn loudly when a send fails — the client
+    disconnected before the output was written out in full, so that result is
+    lost and the loss must not go unnoticed."""
+    try:
+        conn.sendall(data)
+    except OSError as e:
+        print(f"it-run: WARNING client disconnected before output was fully "
+              f"written ({len(data)} bytes pending, {e}); result lost",
+              file=sys.stderr, flush=True)
+
+
 def write_block(conn, exit_code, output):
     payload = f"STATUS {exit_code}\n{output}__END__\n"
-    conn.sendall(payload.encode("utf-8", errors="replace"))
+    safe_send(conn, payload.encode("utf-8", errors="replace"))
 
 
 def handle_client(conn, command):
     print("Client connected", flush=True)
-    conn.sendall(f"READY {command}\n".encode())
+    safe_send(conn, f"READY {command}\n".encode())
     buf = b""
     while True:
         try:
@@ -81,7 +95,7 @@ def handle_client(conn, command):
 
             if verb == "QUIT":
                 print("Quit", flush=True)
-                conn.sendall(b"BYE\n")
+                safe_send(conn, b"BYE\n")
                 try:
                     conn.close()
                 except OSError:
@@ -93,14 +107,16 @@ def handle_client(conn, command):
                 print(f"{exit_code}", flush=True)
                 write_block(conn, exit_code, output)
             else:
-                conn.sendall(f"ERROR unknown verb {verb!r}\n".encode())
+                safe_send(conn, f"ERROR unknown verb {verb!r}\n".encode())
     try:
         conn.close()
     except OSError:
         pass
 
 
-def serve(sock_path, gid, mode, preloaded):
+def make_listener(sock_path, gid, mode):
+    """Create a fresh listening Unix socket bound to sock_path, with the
+    owning group and mode applied. Returns the listening socket."""
     if os.path.exists(sock_path):
         os.unlink(sock_path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -111,6 +127,15 @@ def serve(sock_path, gid, mode, preloaded):
     except PermissionError as e:
         print(f"warn: cannot chown socket to gid {gid}: {e}", file=sys.stderr)
     srv.listen(8)
+    return srv
+
+
+def serve(sock_path, gid, mode, preloaded):
+    srv = make_listener(sock_path, gid, mode)
+    # Poll accept so we can notice the socket file being removed externally
+    # (e.g. `rm t/scripts/it-run.sock`) and recreate it — otherwise the server
+    # keeps running but is unreachable.
+    srv.settimeout(1.0)
     print(f"it-run: listening on {sock_path} (mode {oct(mode)}, gid {gid}); "
           f"preloaded command: {preloaded}", file=sys.stderr)
 
@@ -124,8 +149,21 @@ def serve(sock_path, gid, mode, preloaded):
     signal.signal(signal.SIGTERM, _stop)
 
     while not stop["flag"]:
+        if not os.path.exists(sock_path):
+            # Socket file removed underneath us — recreate the listener so the
+            # server stays reachable.
+            print(f"it-run: socket file {sock_path} removed; recreating",
+                  file=sys.stderr)
+            try:
+                srv.close()
+            except OSError:
+                pass
+            srv = make_listener(sock_path, gid, mode)
+            srv.settimeout(1.0)
         try:
             conn, _ = srv.accept()
+        except socket.timeout:
+            continue
         except OSError:
             break
         handle_client(conn, preloaded)

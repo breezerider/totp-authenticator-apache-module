@@ -21,22 +21,95 @@ import argparse
 import os
 import socket
 import sys
+import time
 
 RUNNER_DIR = os.path.dirname(__file__)
 DEFAULT_SOCKET = f"{RUNNER_DIR}/it-run.sock"
 DEFAULT_TIMEOUT = 300  # seconds for the full RUN round-trip
+GREETING_TIMEOUT = 600  # seconds to wait for the READY greeting
 
 
 def recv_until(sock, marker, timeout):
-    """Read until marker seen or EOF. Returns decoded text."""
-    sock.settimeout(timeout)
+    """Read until marker seen, bounded by a total deadline.
+
+    Returns (buf, complete). complete is True iff the marker was seen before
+    the deadline. A timeout mid-read, or EOF before the marker (server closed
+    early), returns (buf, False) so the caller can signal that the client
+    terminated before completion.
+    """
+    deadline = time.monotonic() + timeout
     buf = b""
     while marker not in buf:
-        chunk = sock.recv(4096)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return buf, False
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            return buf, False
         if not chunk:
-            break
+            # EOF before the marker — the server closed the connection early.
+            return buf, False
         buf += chunk
-    return buf.decode("utf-8", errors="replace")
+    return buf, True
+
+
+def connect_and_greet(sock_path, timeout):
+    """Connect to the socket and read the READY greeting.
+
+    Returns (sock, cmd) on success. On failure prints a message to stderr and
+    returns (None, None).
+    """
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(sock_path)
+    except (FileNotFoundError, ConnectionRefusedError, PermissionError) as e:
+        print(f"it-run-driver: cannot connect to {sock_path}: {e}",
+              file=sys.stderr)
+        return None, None
+
+    greeting, complete = recv_until(s, b"\n", timeout)
+    if not complete or not greeting.startswith(b"READY "):
+        print(f"it-run-driver: bad greeting: {greeting!r}", file=sys.stderr)
+        s.close()
+        return None, None
+    cmd = greeting[len(b"READY "):].rstrip(b"\n").decode("utf-8", errors="replace")
+    return s, cmd
+
+
+def run_command(sock, timeout):
+    """Send RUN, read the STATUS block, and return (exit_code, body).
+
+    On a premature termination (timeout or EOF before __END__) prints a clear
+    signal to stderr and returns (None, partial_body).
+    """
+    sock.sendall(b"RUN\n")
+    block, complete = recv_until(sock, b"__END__\n", timeout)
+
+    if not complete:
+        print(f"it-run-driver: TERMINATED BEFORE COMPLETION after "
+              f"{timeout}s — received {len(block)} bytes, missing "
+              f"__END__ marker; output is partial and the exit code is unknown",
+              file=sys.stderr)
+        return None, block
+
+    if not block.startswith(b"STATUS "):
+        print(f"it-run-driver: bad block: {block!r}", file=sys.stderr)
+        return None, block
+    first_nl = block.find(b"\n")
+    try:
+        exit_code = int(block[len(b"STATUS "):first_nl])
+    except ValueError:
+        print(f"it-run-driver: bad STATUS line: {block[:first_nl]!r}",
+              file=sys.stderr)
+        return None, block
+    body = block[first_nl + 1:]
+    if body.endswith(b"__END__\n"):
+        body = body[:-len(b"__END__\n")]
+    elif body.endswith(b"__END__"):
+        body = body[:-len(b"__END__")]
+    return exit_code, body
 
 
 def main():
@@ -48,47 +121,22 @@ def main():
                     help="Print the preloaded command to stderr before running")
     args = ap.parse_args()
 
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        s.connect(args.socket)
-    except (FileNotFoundError, ConnectionRefusedError, PermissionError) as e:
-        print(f"it-run-driver: cannot connect to {args.socket}: {e}",
-              file=sys.stderr)
+    s, cmd = connect_and_greet(args.socket, GREETING_TIMEOUT)
+    if s is None:
         return 127
-
-    # Greeting: READY <cmd>\n
-    greeting = recv_until(s, b"\n", 5)
-    if not greeting.startswith("READY "):
-        print(f"it-run-driver: bad greeting: {greeting!r}", file=sys.stderr)
-        s.close()
-        return 126
-    cmd = greeting[len("READY "):].rstrip("\n")
     if args.print_command:
         print(f"it-run-driver: preloaded command: {cmd}", file=sys.stderr)
 
-    # RUN the preloaded command.
-    s.sendall(b"RUN\n")
-    block = recv_until(s, b"__END__\n", args.timeout)
+    exit_code, body = run_command(s, args.timeout)
+    if exit_code is None:
+        # Premature termination — write whatever partial output we got.
+        if body:
+            sys.stdout.write(body.decode("utf-8", errors="replace"))
+            sys.stdout.flush()
+        s.close()
+        return 124
 
-    # Parse STATUS <exit>\n then the body up to __END__\n.
-    if not block.startswith("STATUS "):
-        print(f"it-run-driver: bad block: {block!r}", file=sys.stderr)
-        s.close()
-        return 126
-    first_nl = block.find("\n")
-    try:
-        exit_code = int(block[len("STATUS "):first_nl])
-    except ValueError:
-        print(f"it-run-driver: bad STATUS line: {block[:first_nl]!r}",
-              file=sys.stderr)
-        s.close()
-        return 126
-    body = block[first_nl + 1:]
-    if body.endswith("__END__\n"):
-        body = body[:-len("__END__\n")]
-    elif body.endswith("__END__"):
-        body = body[:-len("__END__")]
-    sys.stdout.write(body)
+    sys.stdout.write(body.decode("utf-8", errors="replace"))
     sys.stdout.flush()
 
     # QUIT.
