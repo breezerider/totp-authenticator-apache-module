@@ -1,0 +1,99 @@
+[
+  {
+    "verdict": "confirmed",
+    "title": "Unbounded per-request body cache copy in totp-second-factor snapshot filter (memory-exhaustion DoS)",
+    "description": "The totp-second-factor feature (commit 91255c3, shipped after run-2) installs a body snapshot input filter (mfa_body_cache_snapshot_filter, mod_authn_totp.c:790-823) on any Location where TOTPAuthSecondFactorAuth is configured. The filter copies every non-metadata bucket of the upstream POST body into a per-request cache brigade via apr_brigade_write with NO module-imposed size bound. ap_parse_form_data's mfa_form_size cap (default 8192, mod_authn_totp.c:124) only fires later when the form is parsed (mod_authn_totp.c:960), by which time the entire body has already been duplicated. Dynamically confirmed: apr_brigade_write creates a HEAP bucket with a memcpy'd copy of the data (verified in a standalone APR harness), and a 1 GB body yields a 1 GB cache brigade while mfa_form_size=8192. An unauthenticated attacker POSTing a large application/x-www-form-urlencoded body to any TOTPAuthSecondFactorAuth Location causes the module to hold a full second copy of the body in memory for the request lifetime. Apache's own HTTP_IN buffering already holds one copy; the module holds a second. With MaxRequestWorkers=W concurrent attacks and the httpd 2.4.67 default LimitRequestBody of 1 GB (AP_DEFAULT_LIMIT_REQ_BODY=1<<30), the upper bound on module-held memory is W x 1 GB. For W=256 (typical prefork default) and a 100 MB body, the extra memory is 25.6 GB -- guaranteed OOM on any real host. No authentication, no valid OTP, no valid credentials required: the filter runs on the body read before check_password validates anything. A POST with a minimal valid form prefix (httpd_username=anybody&httpd_password=x&otp=000000&) followed by padding to size S triggers it for any S up to LimitRequestBody.",
+    "root_cause": "mfa_body_cache_snapshot_filter in mod_authn_totp.c copies every non-metadata bucket into the per-request cache brigade via apr_brigade_write with no bound on the total cached bytes, while ap_parse_form_data's mfa_form_size cap only applies downstream of the full copy, allowing an unauthenticated attacker to exhaust server memory by POSTing a large form-urlencoded body to a TOTPAuthSecondFactorAuth Location.",
+    "intended_behavior": "The snapshot filter caches the POST body so check_password can re-parse the otp form field after mod_auth_form strips the live body chain. It should cache only the bytes ap_parse_form_data will actually consume (bounded by mfa_form_size, default 8192), not the full upstream body.",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 856, "scope": "mfa_insert_filter", "description": "ap_hook_insert_filter callback. Self-gates on conf->second_factor_set && POST && form-urlencoded (via totp_sf_should_install) and installs mfa_body_cache_snapshot_filter (line 882) on the request. The cache-brigade holder is pre-created on the MAIN request's request_config (line 879-881). No credentials checked here."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 790, "scope": "mfa_body_cache_snapshot_filter", "description": "Snapshot input filter invoked as the chain reads the body. Calls ap_get_brigade(f->next, b, mode, block, readbytes) at line 799 to pull the next brigade from the upstream (AP_FTYPE_PROTOCOL HTTP_IN, which enforces LimitRequestBody, default 1 GB)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 813, "scope": "mfa_body_cache_snapshot_filter", "description": "For every non-metadata bucket e in b: apr_bucket_read(e, &data, &len, APR_BLOCK_READ) at line 819, then apr_brigade_write(*cache, NULL, NULL, data, len) at line 820 copies ALL bytes into the cache brigade. No size check on the cache; the loop runs until the upstream brigade is exhausted."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 820, "scope": "mfa_body_cache_snapshot_filter", "description": "apr_brigade_write -> apr_bucket_heap_make with free_func=NULL -> allocates a new heap bucket via apr_bucket_alloc + memcpy of the bytes. Bytes are duplicated (verified in standalone APR harness), not referenced. A 1 GB upstream body produces a 1 GB cache brigade of HEAP buckets held in main->pool/main->connection->bucket_alloc until request cleanup."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 960, "scope": "authn_totp_check_password", "description": "Later, ap_parse_form_data(r, &pf, &pairs, -1, conf->mfa_form_size) reads only up to mfa_form_size (8192) bytes total from the replay filter (mfa_replay_parse, line 829) which serves the cache. So only 8192 bytes are ever USED -- but the cache already holds the entire body. The mfa_form_size bound is downstream of the unbounded copy."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 820, "scope": "mfa_body_cache_snapshot_filter", "description": "Per-request module-held memory = full upstream body size S. With W=MaxRequestWorkers concurrent attacker connections, total extra memory = W x S (25.6 GB for the 100 MB / 256-worker example; up to W x 1 GB for the default LimitRequestBody). Host OOMs; Apache children are killed; sustained forking+crashing takes the server unresponsive to all clients."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "A Location/Directory with TOTPAuthSecondFactorAuth <provider> configured -- the only requirement for the snapshot filter to install. The README totp-second-factor example (README:130-181) and the test config (extra.conf.in /protected/mfa) both enable it. Any operator who adopts the feature is exposed."},
+      {"kind": "system_configuration", "description": "LimitRequestBody not set (httpd 2.4.67 default = 1 GB) OR set above what the host can absorb MaxRequestWorkers-times. No module-level body-size cap exists."},
+      {"kind": "authentication_level", "description": "Unauthenticated: the snapshot filter runs on the body read before check_password validates credentials. A POST with httpd_username=anybody&httpd_password=x&otp=000000& + padding triggers it."}
+    ],
+    "execution": {
+      "attacker_perspective": "Unauthenticated remote attacker who can reach any Location with TOTPAuthSecondFactorAuth set. Wants to deny service to the Apache deployment (take it unresponsive for all users).",
+      "payloads": [
+        "Content-Type: application/x-www-form-urlencoded",
+        "Body: httpd_username=anybody&httpd_password=x&otp=000000&<padding-to-size-S>  (S up to LimitRequestBody, default 1 GB)"
+      ],
+      "instructions": [
+        "Identify a Location/Directory where TOTPAuthSecondFactorAuth is set (the README documents this as the totp-second-factor deployment).",
+        "Send W concurrent POST requests (W = MaxRequestWorkers, typically 256) to that Location, each with Content-Type: application/x-www-form-urlencoded and a body of size S (e.g. 100 MB of padding after a minimal valid form prefix).",
+        "Each request installs mfa_body_cache_snapshot_filter and copies the full S bytes into a per-request cache brigade of HEAP buckets (memcpy'd).",
+        "Apache's HTTP_IN buffering already holds S bytes; the module holds a second S. With W concurrent connections, total module-held memory = W x S (25.6 GB for 100 MB / 256-worker; up to 256 GB for the default LimitRequestBody=1 GB).",
+        "The host OOMs and the Apache child is killed; sustaining the attack keeps the server unresponsive to all clients."
+      ],
+      "expected_result": "The Apache server exhausts memory and becomes unresponsive. No credential misuse logged (the attack uses no credentials); only memory growth and OOM kills are observable."
+    },
+    "remediation": {
+      "strategy": "Cap the cache brigade inside the snapshot filter at conf->mfa_form_size (or a new TOTPAuthMfaBodyLimit directive). The form parser only ever reads up to mfa_form_size bytes total from the cache, so caching more is pure waste. Stop copying when the cap is reached and either truncate by returning APR_EGENERAL (forcing auth to AUTH_DENIED) or drop the rest of the upstream buckets.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "/* In mfa_body_cache_snapshot_filter (line 790), track the cache length and\n * stop once it exceeds mfa_form_size. The filter needs conf->mfa_form_size\n * from the MAIN request's per_dir_config.\n */\nstatic apr_status_t\nmfa_body_cache_snapshot_filter(ap_filter_t *f, apr_bucket_brigade *b,\n                                ap_input_mode_t mode, apr_read_type_e block,\n                                apr_off_t readbytes)\n{\n    (void) block;\n    request_rec *src = f->r->main ? f->r->main : f->r;\n    apr_status_t rv;\n    totp_auth_config_rec *conf =\n        ap_get_module_config(src->per_dir_config, &authn_totp_module);\n\n    rv = ap_get_brigade(f->next, b, mode, block, readbytes);\n    if (rv != APR_SUCCESS || mode != AP_MODE_READBYTES)\n        return rv;\n\n    apr_bucket_brigade **cache = ap_get_module_config(src->request_config,\n                                                      &authn_totp_module);\n    if (!cache) {\n        cache = apr_pcalloc(src->pool, sizeof(*cache));\n        *cache = apr_brigade_create(src->pool, src->connection->bucket_alloc);\n        ap_set_module_config(src->request_config, &authn_totp_module, cache);\n    }\n    apr_bucket *e;\n    for (e = APR_BRIGADE_FIRST(b); e != APR_BRIGADE_SENTINEL(b);\n         e = APR_BUCKET_NEXT(e)) {\n        const char *data;\n        apr_size_t  len;\n        if (APR_BUCKET_IS_METADATA(e))\n            continue;\n        if (apr_bucket_read(e, &data, &len, APR_BLOCK_READ) == APR_SUCCESS) {\n            apr_off_t cached_len = 0;\n            apr_brigade_length(*cache, 0, &cached_len);\n            if (conf && (apr_off_t)(cached_len + len) > (apr_off_t)conf->mfa_form_size) {\n                apr_brigade_destroy(*cache);\n                *cache = NULL;\n                return APR_EGENERAL;  /* form parse will fail -> AUTH_DENIED */\n            }\n            apr_brigade_write(*cache, NULL, NULL, data, len);\n        }\n    }\n    return rv;\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "high", "reason": "Unauthenticated; requires only a Location with TOTPAuthSecondFactorAuth set (the README's documented totp-second-factor deployment). LimitRequestBody default is 1 GB on httpd 2.4.67, so no operator configuration is needed beyond enabling the feature. Trivial to exploit with parallel curl/ab."},
+      "impact": {"score": "high", "reason": "Server-wide memory exhaustion disabling the Apache deployment for ALL users, not just the targeted Location. W x S memory amplification (W=MaxRequestWorkers, S=body size up to LimitRequestBody). Recovers only when the attacker stops; no per-user bound."},
+      "overall_severity": "medium"
+    },
+    "confidence": {"score": "high", "reason": "apr_brigade_write copy semantics confirmed in a standalone APR harness (HEAP bucket with memcpy'd base -- bytes are duplicated, not referenced). The snapshot filter at mod_authn_totp.c:813-821 copies every non-metadata bucket with no size check anywhere in the function. ap_parse_form_data's mfa_form_size cap at mod_authn_totp.c:960 is downstream of the copy. LimitRequestBody default (1 GB) and MaxRequestWorkers defaults verified against httpd 2.4.67. The filter self-gate (totp_sf_should_install) requires only second_factor_set + POST + form-urlencoded, all attacker-controllable."}
+  },
+  {
+    "verdict": "confirmed",
+    "title": "1-byte NUL heap overflow in get_session_auth via apr_pmemdup + out-of-bounds NUL write",
+    "description": "get_session_auth (mod_authn_totp.c:411-475) retrieves the serialized session payload (user|password|token) from the ap_socache store keyed by the opaque session id from the cookie. At lines 455-456 it allocates the deserialized buffer with apr_pmemdup(r->pool, buf, datalen) -- which allocates exactly datalen bytes -- and then writes a NUL terminator one byte past the allocation with serial[datalen] = '\\0'. APR pools align allocations to 8 bytes (APR_ALIGN_DEFAULT), so when datalen % 8 == 0 the NUL write lands in byte 0 of the next pool allocation. Dynamically confirmed in a standalone APR harness: with a realistic user|password|token payload of length 48 or 56, the NUL write lands in the adjacent apr_palloc's first byte (10/10 runs reproducible). Triggerable by ordinary session-resume traffic for any user whose serialized payload length is a multiple of 8: a 7-char username with a 6-digit OTP yields a 56-byte payload (56 % 8 == 0). The overflowed byte is always NUL (attacker cannot control the value); only the trigger (whether the resume runs for an 8-aligned payload) is attacker-influenced. Not exploitable for auth bypass or RCE: in the well-formed payload path the next allocation is apr_pstrndup(*user) which overwrites the overflow byte with the first character of the username before any code reads it; in the malformed-payload path all three extracted fields remain NULL and the caller bails at mod_authn_totp.c:1178 (if (sent_user && sent_password && sent_token)). Reported as LOW: a genuine out-of-bounds heap write triggered by ordinary traffic (not a defense-in-depth gap); ASAN/pool-debug builds will flag it, and the one-line fix is apr_pstrndup.",
+    "root_cause": "get_session_auth in mod_authn_totp.c allocates the deserialized payload with apr_pmemdup(r->pool, buf, datalen) at line 455 (exactly datalen bytes) and then writes a NUL terminator one byte past the allocation with serial[datalen] = '\\0' at line 456, allowing a 1-byte heap overflow into the next APR pool allocation whenever datalen % 8 == 0.",
+    "intended_behavior": "get_session_auth should produce a NUL-terminated string copy of the socache payload for strchr-based deserialization, using an allocation that owns the NUL byte (apr_pstrndup allocates datalen+1 and NUL-terminates in one call).",
+    "trace": [
+      {"kind": "entrypoint", "file": "mod_authn_totp.c", "line": 1151, "scope": "authn_totp_check_authn", "description": "A client (legitimate user resuming, or an attacker replaying a stolen sid) sends a request with the totp-tot-session-id cookie to a TOTP-protected Location. authn_totp_check_authn runs and calls get_session_auth at line 1176."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 411, "scope": "get_session_auth", "description": "Loads the session (ap_session_load, line 428), reads the sid from the <authname>-tot-session-id key (ap_session_get, line 432-434), retrieves the socache payload into a stack buffer unsigned char buf[4096] with unsigned int datalen = sizeof(buf) (line 418-419)."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 441, "scope": "get_session_auth", "description": "totp_session_provider->retrieve(...) fills buf and sets datalen to the actual serialized user|password|token length."},
+      {"kind": "propagation", "file": "mod_authn_totp.c", "line": 451, "scope": "get_session_auth", "description": "if (datalen >= sizeof(buf)) return; rejects oversized payloads -- datalen is at most 4095."},
+      {"kind": "sink", "file": "mod_authn_totp.c", "line": 455, "scope": "get_session_auth", "description": "serial = apr_pmemdup(r->pool, buf, datalen) allocates exactly datalen bytes. Line 456: serial[datalen] = '\\0' writes the NUL terminator at offset datalen -- one byte past the apr_pmemdup allocation. APR pool 8-byte alignment means datalen % 8 == 0 places the write in byte 0 of the next pool allocation (confirmed in standalone APR harness with datalen=48 and 56)."}
+    ],
+    "conditions": [
+      {"kind": "system_configuration", "description": "mod_session loaded and TOTPAuthSessionCache provider configured (the default shmcb requires mod_socache_shmcb). The session-resume path runs for any authenticated session."},
+      {"kind": "data_state", "description": "The serialized payload length (len(user) + 1 + len(pw) + 1 + 41) is a multiple of 8. For 6-digit OTP: len(user) % 8 == 0; for 8-digit scratch: len(user) % 8 == 6. Common in real usernames (8, 16, 24 chars etc.)."}
+    ],
+    "execution": {
+      "attacker_perspective": "Any client (legitimate user resuming their session, or an attacker with a stolen sid cookie) whose serialized session payload length is a multiple of 8.",
+      "payloads": [
+        "A request with a totp-tot-session-id cookie whose socache payload has datalen % 8 == 0 (e.g. a 7-char username + 6-digit OTP login -> datalen=56)."
+      ],
+      "instructions": [
+        "Obtain a session: log in via Basic or form auth to a TOTP-protected Location with a username whose serialized payload length is a multiple of 8 (e.g. a 7-char username with a 6-digit TOTP -> datalen = 7 + 1 + 6 + 1 + 41 = 56, 56 % 8 == 0).",
+        "Send a follow-up request with the issued totp-tot-session-id cookie to the same Location (session resume).",
+        "authn_totp_check_authn calls get_session_auth; apr_pmemdup allocates 56 bytes; serial[56] = '\\0' writes one byte past the allocation into the next pool slot.",
+        "In the well-formed path, the next allocation (apr_pstrndup(*user) at line 461) immediately overwrites the overflow byte with the first char of the username before any code reads it. In the malformed path, all fields stay NULL and the caller bails (line 1178). No functional impact in either case.",
+        "The bug is observable only under a pool-debug allocator or ASAN pool wrapper, which flags the 1-byte out-of-bounds write."
+      ],
+      "expected_result": "Under ASAN or pool debug, a 1-byte heap-buffer-overflow report at mod_authn_totp.c:456. Under a normal build, no observable behavior change (the overflow NUL is immediately overwritten in the well-formed path). The defect is a latent memory-safety bug, not an exploitable auth bypass."
+    },
+    "remediation": {
+      "strategy": "Replace the two-line apr_pmemdup + manual NUL with a single apr_pstrndup call, which allocates datalen+1 bytes and NUL-terminates in one operation.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "/* In get_session_auth (line 455-456), replace:\n *     serial = apr_pmemdup(r->pool, buf, datalen);\n *     serial[datalen] = '\\0';\n * with:\n */\nserial = apr_pstrndup(r->pool, (const char *)buf, datalen);"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {"score": "medium", "reason": "Triggerable by ordinary session-resume traffic whenever the serialized payload length is 8-aligned (common in real usernames). The attacker needs only an authenticated session for a vulnerable username (no special privileges). The trigger is deterministic, not a race."},
+      "impact": {"score": "low", "reason": "No path found to escalate the 1-byte NUL overflow to auth bypass, information disclosure, or RCE. In the well-formed path the overflow byte is overwritten immediately by the next allocation; in the malformed path no code reads it. The defect is a latent memory-safety bug flagged by ASAN/pool-debug, fixed trivially."},
+      "overall_severity": "low"
+    },
+    "confidence": {"score": "high", "reason": "apr_pmemdup allocation size (exactly datalen bytes) and APR pool 8-byte alignment verified in a standalone APR harness. The NUL write at serial[datalen] is provably out-of-bounds. Reproduced 10/10 with datalen=48 and datalen=56. The downstream overwrite path (apr_pstrndup(*user) at line 461 reusing the next pool slot) confirmed by tracing the allocations. The malformed-payload bail at line 1178 confirmed. No escalation path found despite an exhaustive trace of both branches."}
+  }
+]
