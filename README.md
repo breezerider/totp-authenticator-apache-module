@@ -136,17 +136,26 @@ credential and a valid TOTP code.
 
 | Directive | Args | Default | Purpose |
 |-----------|------|---------|---------|
-| `TOTPAuthSecondFactorAuth` | `<provider>` | unset (disabled) | AND-combine this authn provider (e.g. `file`) with TOTP. Resolved at config-parse time; config fails if the provider module is not loaded. |
+| `TOTPAuthSecondFactorAuth` | `<provider>` | unset (disabled) | AND-combine this authn provider (e.g. `file`) with TOTP. Resolved at config-parse time; config fails if the provider module or `mod_session_crypto` is not loaded. |
 | `TOTPAuthFormPassword` | `<field>` | `httpd_password` | POST form field carrying the second-factor password. |
 | `TOTPAuthFormOTP` | `<field>` | `otp` | POST form field carrying the TOTP/scratch code. |
+| `TOTPAuthFormSize` | `<bytes>` | `8192` | Maximum MFA POST body the module side-caches (bytes). A body at or over the cap is rejected with **413** (`APR_ENOSPC` → `HTTP_REQUEST_ENTITY_TOO_LARGE`). Must be a positive integer; `0` is a config error. |
 
 `AuthType` must be `form` (mod_auth_form) so the browser presents a login
 form POSTing `httpd_username`, `httpd_password` and `otp` to the handler.
 `mod_auth_form` + `mod_session` + `mod_session_crypto` + the named provider
 module (e.g. `mod_authn_file`) are **required when a second factor is set**;
-the module is fail-closed and `configtest` errors if the provider module is
-absent. When `TOTPAuthSecondFactorAuth` is unset the module works exactly as
-before (Basic auth, call arg = TOTP code) and none of those modules are needed.
+the module is fail-closed and `configtest` errors if the provider module or
+`mod_session_crypto` is absent. When `TOTPAuthSecondFactorAuth` is unset the
+module works exactly as before (Basic auth, call arg = TOTP code) and none of
+those modules are needed.
+
+**Request-body cap.** The module reads and side-caches the MFA POST body so
+the second-factor fields can be re-parsed on session resume. To bound that
+cache it caps the body at `TOTPAuthFormSize` (default **8192** bytes) and
+rejects an oversized body with **413** (`HTTP_REQUEST_ENTITY_TOO_LARGE`).
+Set Apache's `LimitRequestBody` to a matching (or lower) value so the body is
+bounded before it even reaches the module:
 
 ```apache
 LoadModule authn_totp_module      .../mod_authn_totp.so
@@ -169,6 +178,8 @@ TOTPAuthSessionCache shmcb
     TOTPAuthSecondFactorAuth file
     TOTPAuthFormPassword httpd_password
     TOTPAuthFormOTP otp
+    TOTPAuthFormSize 8192
+    LimitRequestBody 8192
     AuthUserFile /path/to/mfa_users.htpasswd
     TOTPAuthTokenDir /path/to/google_authenticator
     TOTPAuthStateDir /path/to/state

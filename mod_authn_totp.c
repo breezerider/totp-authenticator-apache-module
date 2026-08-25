@@ -87,6 +87,15 @@ static ap_socache_instance_t *totp_session_instance   = NULL;
 static ap_filter_rec_t *mfa_body_cache_filter_rec = NULL;
 static ap_filter_rec_t *mfa_body_cache_parse_rec  = NULL;
 
+/* Per-request MFA body side-cache holder (F-R3-1). Replaces the prior
+ * `apr_bucket_brigade **` in request_config with the brigade plus a running
+ * byte counter so the snapshot filter can cap the cache at conf->mfa_form_size
+ * in O(1) per bucket instead of apr_brigade_length's O(n²). */
+struct mfa_body_cache {
+    apr_bucket_brigade *brigade;
+    apr_off_t           cached;
+};
+
 /* Helper functions */
 
 /* Module configuration */
@@ -187,7 +196,23 @@ set_totp_second_factor_provider(cmd_parms *cmd, void *mconfig, const char *name)
         return apr_psprintf(cmd->pool,
             "TOTPAuthSecondFactorAuth: authn provider '%s' not loaded "
             "(load its module, e.g. mod_authn_file)", name);
+    if (!ap_find_linked_module("session_crypto_module"))
+        return apr_psprintf(cmd->pool,
+            "TOTPAuthSecondFactorAuth: mod_session_crypto is not loaded "
+            "(MFA sessions are encrypted server-side; load mod_session_crypto)");
     conf->second_factor_set = true;
+    return NULL;
+}
+
+static const char *
+set_totp_auth_form_size(cmd_parms *cmd, void *offset, const char *value)
+{
+    if (!is_digit_str(value))
+        return "TOTPAuthFormSize: expected a positive integer (bytes)";
+    apr_size_t n = (apr_size_t) apr_atoi64(value);
+    if (n == 0)
+        return "TOTPAuthFormSize: expected a positive integer (bytes)";
+    *(apr_size_t *) ((char *) offset + (long) cmd->info) = n;
     return NULL;
 }
 
@@ -228,6 +253,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, second_factor_otp_field),
                   OR_AUTHCFG,
                   "POST form field name carrying the TOTP/scratch code"),
+    AP_INIT_TAKE1("TOTPAuthFormSize", set_totp_auth_form_size,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, mfa_form_size),
+                  OR_AUTHCFG,
+                  "Maximum MFA POST body size cached (bytes, default 8192)"),
     {NULL}
 };
 
@@ -451,9 +480,11 @@ get_session_auth(request_rec *r, const char **user, const char **password,
     if (datalen >= sizeof(buf))
         return;
 
-    /* terminate the serialized payload read back from socache */
-    serial = apr_pmemdup(r->pool, buf, datalen);
-    serial[datalen] = '\0';
+    /* terminate the serialized payload read back from socache.
+     * apr_pstrndup allocates datalen+1 and NUL-terminates — the old manual
+     * `serial[datalen]='\0'` after apr_pmemdup overwrote one byte past the
+     * allocation when datalen % 8 == 0 (APR 8-byte pool alignment). */
+    serial = apr_pstrndup(r->pool, (const char *) buf, datalen);
 
     /* deserialize user|password|token */
     end = strchr(serial, '|');
@@ -793,22 +824,34 @@ mfa_body_cache_snapshot_filter(ap_filter_t *f, apr_bucket_brigade *b,
                                apr_off_t readbytes)
 {
     (void) block;
-    request_rec *src = f->r->main ? f->r->main : f->r;
     apr_status_t rv;
 
     rv = ap_get_brigade(f->next, b, mode, block, readbytes);
     if (rv != APR_SUCCESS || mode != AP_MODE_READBYTES)
         return rv;
 
-    /* lazily create the per-request cache brigade on the MAIN request */
-    apr_bucket_brigade **cache = ap_get_module_config(src->request_config,
-                                                      &authn_totp_module);
-    if (!cache) {
-        cache = apr_pcalloc(src->pool, sizeof(*cache));
-        *cache = apr_brigade_create(src->pool, src->connection->bucket_alloc);
-        ap_set_module_config(src->request_config, &authn_totp_module, cache);
+    request_rec *src = f->r->main ? f->r->main : f->r;
+
+    /* lazily create the per-request cache on the MAIN request */
+    struct mfa_body_cache **csp = ap_get_module_config(src->request_config,
+                                                       &authn_totp_module);
+    if (!csp) {
+        csp = apr_pcalloc(src->pool, sizeof(*csp));
+        *csp = apr_pcalloc(src->pool, sizeof(**csp));
+        (*csp)->brigade = apr_brigade_create(src->pool,
+                                             src->connection->bucket_alloc);
+        ap_set_module_config(src->request_config, &authn_totp_module, csp);
     }
-    /* copy each non-metadata bucket's bytes into the cache */
+    struct mfa_body_cache *cs = *csp;
+    if (!cs->brigade)
+        return APR_ENOSPC;      /* rejected on a prior call; keep denying */
+
+    totp_auth_config_rec *conf =
+        ap_get_module_config(src->per_dir_config, &authn_totp_module);
+
+    /* copy each non-metadata bucket's bytes into the cache, capped at
+     * conf->mfa_form_size. Overflow destroys the cache and denies; the next
+     * call re-denies via the !cs->brigade guard above. */
     apr_bucket *e;
     for (e = APR_BRIGADE_FIRST(b); e != APR_BRIGADE_SENTINEL(b);
          e = APR_BUCKET_NEXT(e)) {
@@ -816,8 +859,17 @@ mfa_body_cache_snapshot_filter(ap_filter_t *f, apr_bucket_brigade *b,
         apr_size_t  len;
         if (APR_BUCKET_IS_METADATA(e))
             continue;
-        if (apr_bucket_read(e, &data, &len, APR_BLOCK_READ) == APR_SUCCESS)
-            apr_brigade_write(*cache, NULL, NULL, data, len);
+        if (apr_bucket_read(e, &data, &len, APR_BLOCK_READ) != APR_SUCCESS)
+            continue;
+        if (cs->cached > conf->mfa_form_size ||
+            cs->cached + (apr_off_t) len > conf->mfa_form_size) {
+            apr_brigade_destroy(cs->brigade);
+            cs->brigade = NULL;
+            return APR_ENOSPC;
+        }
+        if (apr_brigade_write(cs->brigade, NULL, NULL, data, len) != APR_SUCCESS)
+            return rv;
+        cs->cached += (apr_off_t) len;
     }
     return rv;
 }
@@ -878,21 +930,23 @@ mfa_insert_filter(request_rec * r)
         return;                                              /* C6: not installed */
     if (!totp_sf_should_install(conf->second_factor_set, is_post, form))
         return;                                            /* C5 gate */
-    /* pre-create the cache-brigade holder on the MAIN request -> it doubles as
-     * the install sentinel (snapshot fills the brigade lazily, see its op). */
-    apr_bucket_brigade **cache = ap_get_module_config(main->request_config,
-                                                      &authn_totp_module);
-    if (!cache) {
-        cache = apr_pcalloc(main->pool, sizeof(*cache));
-        *cache = apr_brigade_create(main->pool, main->connection->bucket_alloc);
-        ap_set_module_config(main->request_config, &authn_totp_module, cache);
+    /* pre-create the cache holder on the MAIN request -> it doubles as the
+     * install sentinel (snapshot fills the brigade lazily, see its op). */
+    struct mfa_body_cache **csp = ap_get_module_config(main->request_config,
+                                                       &authn_totp_module);
+    if (!csp) {
+        csp = apr_pcalloc(main->pool, sizeof(*csp));
+        *csp = apr_pcalloc(main->pool, sizeof(**csp));
+        (*csp)->brigade = apr_brigade_create(main->pool,
+                                             main->connection->bucket_alloc);
+        ap_set_module_config(main->request_config, &authn_totp_module, csp);
     }
     /* install on THIS request (main or subrequest) so its body read is cached.
      * Pass r->connection (never NULL): add_any_filter_handle dereferences
      * c->input_filters when the request's input_filters aliases the
      * connection's, and a NULL c segfaults there (subrequests alias the
      * main's input_filters, so this path is hit). */
-    ap_set_module_config(r->request_config, &authn_totp_module, cache);
+    ap_set_module_config(r->request_config, &authn_totp_module, csp);
     ap_add_input_filter_handle(mfa_body_cache_filter_rec, NULL, r, r->connection);
 }
 
@@ -956,11 +1010,11 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     if (conf->second_factor_set) {
         apr_array_header_t *pairs = NULL;
         int fc;
-        apr_bucket_brigade **cachep =
+        struct mfa_body_cache **csp =
             ap_get_module_config(r->request_config, &authn_totp_module);
-        if (!cachep || !*cachep)
+        if (!csp || !(*csp)->brigade)
             return AUTH_DENIED;              /* no cached body -> deny */
-        apr_bucket_brigade *cache = *cachep;
+        apr_bucket_brigade *cache = (*csp)->brigade;
 
         /* throwaway filter: its op reads the cached brigade, never upstream */
         ap_filter_t pf;

@@ -167,6 +167,35 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Location>
 
+# F-R3-1 (t19): body-cap test location. TOTPAuthFormSize 256 caps the MFA
+# side-cache at 256 bytes; a body over the cap must be rejected 413 before the
+# password/authn even runs. LimitRequestBody intentionally NOT set — the
+# module cap must fire first, not Apache's.
+<Location "/protected/mfa/bodylimit">
+    AuthType form
+    AuthName "TOTP mfa bodylimit"
+    AuthFormProvider totp
+    AuthFormLoginRequiredLocation /login.html
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthSecondFactorAuth file
+    TOTPAuthFormPassword httpd_password
+    TOTPAuthFormOTP otp
+    TOTPAuthFormSize 256
+    AuthUserFile @serverroot@/conf/mfa_users.htpasswd
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthDisallowReuse off
+    TOTPAuthExpires 360
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCryptoPassphrase "plain-mfa-test-secret"
+    SessionCookieName totp path=/
+</Location>
+
 # MFA expiry: password (mod_session SessionMaxAge) expires before OTP
 # (TOTPAuthExpires). After SessionMaxAge the session cookie is gone, so the
 # second-factor password is unavailable on resume -> 401 even though the OTP
