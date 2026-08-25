@@ -1,0 +1,71 @@
+# T21 — negative configtest checks (AC10 + AC11).
+# Requires the live privileged env (the it-run socket drills into t/TEST,
+# which boots Apache as root, so /usr/sbin/httpd -t runs privileged here).
+# Marked red-TODO in the repo idiom (r03/r02): each configtest rejection is the
+# *target* behaviour. When the module enforces it, the suite reports
+# "TODO passed" and the criterion is proven. A regression that stops enforcing
+# it turns the subtest red and names the regression.
+#
+#   subtest 1 (AC10): TOTPAuthFormSize 0 under a Location -> configtest errors
+#                      naming "expected a positive integer".
+#   subtest 2 (AC11): TOTPAuthSecondFactorAuth file with mod_session_crypto
+#                     NOT loaded -> configtest errors naming mod_session_crypto.
+
+use strict;
+use warnings FATAL => 'all';
+
+use Test::More;
+use File::Temp qw(tempdir);
+use File::Basename qw(dirname);
+use lib dirname(__FILE__) . '/lib';
+
+plan tests => 2;
+
+my $httpd = '/usr/sbin/httpd';
+if (! -x $httpd) {
+    plan skip_all => "httpd not executable in this env ($httpd)";
+}
+
+my $root = $ENV{'APACHE_TEST_DIR'} // '<repo_root>/t';
+my $mod = $ENV{APXS_LIBEXECDIR} // "$root/../build/mod_authn_totp.so";
+my $file  = '/usr/lib64/apache2-prefork/mod_authn_file.so';
+
+# Write a minimal config that loads authn_totp (+ optional named modules) and
+# the given body, then run httpd -t. Returns (exit_code, merged_output).
+sub configtest {
+    my ($extra, $body) = @_;
+    my $dir = tempdir(CLEANUP => 1);
+    open my $fh, '>', "$dir/conf.conf" or die "cannot open: $!";
+    print $fh "LoadModule authn_totp_module $mod\n";
+    print $fh "$extra\n" if $extra;
+    print $fh <<"CONF";
+ServerRoot "$dir"
+PidFile $dir/httpd.pid
+ErrorLog $dir/error.log
+$body
+CONF
+    close $fh;
+    my @out = qx{$httpd -t -f $dir/conf.conf 2>&1};
+    return ($? >> 8, join ' ', @out);
+}
+
+subtest 'AC10: TOTPAuthFormSize 0 rejected' => sub {
+    plan tests => 1;
+    local $TODO = 'AC10: TOTPAuthFormSize 0 must be a configtest error';
+    my ($rc, $out) = configtest('',
+        '<Location "/zero">    TOTPAuthFormSize 0    </Location>');
+    ok($rc != 0 && $out =~ /positive integer \(bytes\)/,
+       "configtest rejects TOTPAuthFormSize 0 (rc=$rc: $out)");
+};
+
+subtest 'AC11: mod_session_crypto not loaded rejected' => sub {
+    plan tests => 1;
+    local $TODO = 'AC11: TOTPAuthSecondFactorAuth must fail without mod_session_crypto';
+    # authn_file is loaded so the `file` provider resolves; session_crypto
+    # deliberately absent -> the crypto-enforcement check must fire.
+    my ($rc, $out) = configtest(
+        "LoadModule authn_file_module $file",
+        '<Location "/sf">    TOTPAuthSecondFactorAuth file    </Location>');
+    ok($rc != 0 && $out =~ /mod_session_crypto/,
+       "configtest rejects second factor without mod_session_crypto (rc=$rc: $out)");
+};

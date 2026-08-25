@@ -11,20 +11,22 @@ Usage (privileged env):
   --socket PATH  Unix socket path (default: t/scripts/it-run.sock).
   --gid N        Group ID to own the socket (default: 100).
   --mode MODE    Socket file mode, octal (default: 0660).
-  CMD            Preloaded shell command.
+  CMD            The single preloaded shell command that `RUN` executes.
 
 Protocol (line-delimited text, one command per line, UTF-8):
   Server greeting on connect:
       READY <command>\n
   Client -> Server:
-      RUN            run preloaded command
+      RUN            run the preloaded command
       QUIT           close connection
-  Server -> Client, per executed command:
+  Server -> Client, for a RUN:
       STATUS <exit_code>\n
       <merged stdout+stderr>\n
       __END__\n
 
-Security: anyone in the owning group can execute arbitrary shell commands via
+  Any other verb is answered with ERROR unknown verb.
+
+Security: anyone in the owning group can execute the preloaded command via
 this socket. The privileged env trusts that group. Bind the socket to a path
 only that group can reach (default lives under t/scripts/).
 
