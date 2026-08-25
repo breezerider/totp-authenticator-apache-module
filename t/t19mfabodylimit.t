@@ -29,31 +29,32 @@ sub m_body {
     my $base = 'httpd_username=mfa'
              . '&httpd_password=correct-password'
              . "&otp=$code";
-    my $pad = $total - length($base);
+    # pad target is the TOTAL body, so subtract the base AND the `&pad=` glue.
+    my $pad = $total - length($base) - length('&pad=');
     die "target $total < base " . length($base) if $pad < 0;
     return $base . '&pad=' . ('x' x $pad);
 }
 
 # 1. comfortably under the cap -> 200
-my $ok = POST '/protected/mfa/bodylimit',
+my $ok = POST '/protected/mfa/bodylimit/',
     content => m_body(200),
     content_type => 'application/x-www-form-urlencoded';
 ok $ok->code == 200, "valid POST under cap -> 2xx";
 
 # 2. oversized -> 413
-my $big = POST '/protected/mfa/bodylimit',
+my $big = POST '/protected/mfa/bodylimit/',
     content => m_body(363),
     content_type => 'application/x-www-form-urlencoded';
 ok $big->code == 413, "oversized POST (~363 B) -> 413";
 
 # 3. one byte under the cap -> not 413
-my $under = POST '/protected/mfa/bodylimit',
+my $under = POST '/protected/mfa/bodylimit/',
     content => m_body(255),
     content_type => 'application/x-www-form-urlencoded';
 ok $under->code != 413, "body one byte under cap (255) -> not 413";
 
 # 4. at the cap boundary -> not 413 (strict `>`)
-my $at = POST '/protected/mfa/bodylimit',
+my $at = POST '/protected/mfa/bodylimit/',
     content => m_body(256),
     content_type => 'application/x-www-form-urlencoded';
 ok $at->code != 413, "body at cap boundary (256) -> not 413";

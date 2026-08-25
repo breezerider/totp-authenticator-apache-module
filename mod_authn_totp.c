@@ -196,7 +196,7 @@ set_totp_second_factor_provider(cmd_parms *cmd, void *mconfig, const char *name)
         return apr_psprintf(cmd->pool,
             "TOTPAuthSecondFactorAuth: authn provider '%s' not loaded "
             "(load its module, e.g. mod_authn_file)", name);
-    if (!ap_find_linked_module("session_crypto_module"))
+    if (!ap_find_linked_module("mod_session_crypto.c"))
         return apr_psprintf(cmd->pool,
             "TOTPAuthSecondFactorAuth: mod_session_crypto is not loaded "
             "(MFA sessions are encrypted server-side; load mod_session_crypto)");
