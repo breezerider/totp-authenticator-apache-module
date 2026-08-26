@@ -21,7 +21,7 @@ plan tests => 4;
 # 30-second window against the shared `cookiefresh` user, consuming its TOTP
 # code (TOTPAuthDisallowReuse On). This test needs a fresh code to mint a
 # session cookie, so it uses its own user.
-my $code = TOTP::code(undef, int(time() / 30));
+my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 Apache::TestRequest::user_agent(reset => 1, cookie_jar => {});
 my $ua    = Apache::TestRequest::user_agent();
 my $first = GET '/protected/',

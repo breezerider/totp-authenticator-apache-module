@@ -16,7 +16,7 @@ use TOTP;
 plan tests => 3;
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua   = Apache::TestRequest::user_agent();
-my $code = TOTP::code(undef, int(time() / 30));
+my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 
 # Dedicated `t15fresh` user: this step needs a fresh TOTP code to mint a
 # session cookie. `t05validcookie.t` + `t09sessionreplay.t` run earlier in the

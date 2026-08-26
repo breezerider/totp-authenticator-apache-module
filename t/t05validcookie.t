@@ -13,7 +13,7 @@ use lib dirname(__FILE__) . '/lib';
 use TOTP;
 plan tests => 2;
 
-my $code = TOTP::code(undef, int(time() / 30));
+my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 
 # Dedicated `cookiefresh` fixture: the suite runs serially inside ONE 30-second
 # TOTP window sharing t/state/. Under server-wide TOTPAuthDisallowReuse On, a
