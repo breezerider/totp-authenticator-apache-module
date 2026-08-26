@@ -1,0 +1,7 @@
+{
+  "gates": {
+    "test": "rm -rf build && cmake -S . -B build && cmake --build build -j --target mod_authn_totp test_units run_units && ctest --test-dir build -R '^unit$' --output-on-failure",
+    "testChanged": "cmake -S . -B build && cmake --build build -j --target mod_authn_totp test_units run_units && ctest --test-dir build -R '^unit$' --output-on-failure"
+  },
+  "memo": "unitTests: build DSO + unit harness via CMake, run CTest unit (run_units) normalizing green G1..G9 pass + expected-fail red F1..F7 subset.\nintegrationTests: drive it-run.py in the privileged env (live httpd + prefork MPM + module DSO) via t/scripts/it-run-driver.py over the Unix socket; runs ctest -R ^integration; pipes output, exits with status."
+}
