@@ -868,8 +868,13 @@ mfa_body_cache_snapshot_filter(ap_filter_t *f, apr_bucket_brigade *b,
             cs->brigade = NULL;
             return APR_ENOSPC;
         }
-        if (apr_brigade_write(cs->brigade, NULL, NULL, data, len) != APR_SUCCESS)
-            return rv;
+        apr_status_t wrv =
+            apr_brigade_write(cs->brigade, NULL, NULL, data, len);
+        if (wrv != APR_SUCCESS) {
+            apr_brigade_destroy(cs->brigade);
+            cs->brigade = NULL;
+            return wrv;
+        }
         cs->cached += (apr_off_t) len;
     }
     return rv;
