@@ -258,9 +258,8 @@ cb_rate_limit(const void *new, const void *old, totp_file_helper_cb_data *data)
  * entry is kept. Every old (pre-existing) entry is kept forever (returns true),
  * so the permanent `.scratch-consumed` file never evicts a consumed code. A
  * stored code matching the new one counts as consumed (res++). On the append
- * decision (old==NULL), append only when the caller is a consume (append=true)
- * AND the current code is not already stored (no duplicate), so a repeated
- * consume never grows the bounded file. */
+ * decision (old==NULL), append only when the current code is not already stored
+ * (no duplicate), so a repeated consume never grows the bounded file. */
 bool
 cb_scratch_consumed(const void *new_entry, const void *old_entry,
                     totp_file_helper_cb_data *data)
@@ -273,9 +272,9 @@ cb_scratch_consumed(const void *new_entry, const void *old_entry,
             data->res++;   /* this exact scratch code was consumed before */
         return true;       /* no-eviction: keep every old entry */
     }
-    /* append-decision: consume() appends a not-yet-stored code; read-only
-     * check() never appends; re-consume of an already-stored code dedups. */
-    return data->append_membership && (data->res == 0);
+    /* append-decision: append a not-yet-stored code; a re-consume of an
+     * already-stored code dedups. */
+    return data->res == 0;
 }
 
 totp_user_config *
@@ -617,24 +616,10 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_file_close(tmp_file);
 
     if (tmp_written == 0) {
-        /* nothing was persisted (pure read-only check on a missing or empty
-         * file): drop the empty tmp and return without touching the target, so
-         * an `is_scratch_consumed` first-use check never creates/pollutes the
-         * state dir. */
-        apr_file_remove(tmp_filepath, pool);
-        if (lock_fd && unlock_fn)
-            unlock_fn(lock_fd, lock_ctx);
-        return APR_SUCCESS;
-    }
-
-    /* D4 (F4): read-only scratch membership check (!append) that found the
-     * code already stored (res>0): the existing file already holds every one of
-     * its records (nothing new to append, nothing evicted), so the tmp is a
-     * byte-identical copy. Drop it and return WITHOUT rewriting+renaming over
-     * the target — the check is truly read-only. Only the append path
-     * (append=true) legitimately rewrites. */
-    if (cb_check == cb_scratch_consumed && cb_data->append_membership == false
-        && cb_data->res > 0) {
+        /* nothing was persisted (a consume on a missing or empty file where the
+         * code was found already-stored, or any no-op): drop the empty tmp and
+         * return without touching the target, so a consume never creates or
+         * pollutes the state dir on dedup. */
         apr_file_remove(tmp_filepath, pool);
         if (lock_fd && unlock_fn)
             unlock_fn(lock_fd, lock_ctx);

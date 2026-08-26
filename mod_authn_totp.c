@@ -721,15 +721,13 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
 
 /* D4 (F4): run the `cb_scratch_consumed` helper over the permanent per-user
  * `<stateDir>/<user>.scratch-consumed` file, under the same `.lock` as the
- * other three helper call sites. `append=true` writes the consumed code
- * (consume_scratch_code); `append=false` is a read-only check
- * (is_scratch_consumed). On success, `*res` receives the count of stored
- * entries that matched `code` (0 == not yet consumed). Returns FALSE on any
- * non-APR_SUCCESS helper result — callers treat that as fail-closed. */
+ * other three helper call sites. Append-only: the sole call shape is a
+ * consume (`consume_scratch_code`). On success, `*res` receives the count of
+ * stored entries that matched `code` (0 == not yet consumed). Returns FALSE
+ * on any non-APR_SUCCESS helper result — callers treat that as fail-closed. */
 static bool
 run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
-               totp_user_config *totp_config, unsigned int code, bool append,
-               int *res)
+               totp_user_config *totp_config, unsigned int code, int *res)
 {
     char                    *consumed_path;
     totp_scratch_entry       e;
@@ -759,7 +757,6 @@ run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
 
     memset(&cb, 0, sizeof(cb));
     cb.conf = totp_config;
-    cb.append_membership = append;
     e.ts   = apr_time_now();
     e.code = code;
 
@@ -776,17 +773,6 @@ run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
 }
 
 static bool
-is_scratch_consumed(request_rec *r, const char *user, totp_auth_config_rec *conf,
-                    totp_user_config *totp_config, unsigned int code)
-{
-    int res = 0;
-    /* read-only check: any failure -> fail closed (treat as consumed) */
-    if (!run_scratch_op(r, user, conf, totp_config, code, false, &res))
-        return true;
-    return (res != 0);
-}
-
-static bool
 consume_scratch_code(request_rec *r, const char *user, totp_auth_config_rec *conf,
                      totp_user_config *totp_config, unsigned int code)
 {
@@ -794,7 +780,7 @@ consume_scratch_code(request_rec *r, const char *user, totp_auth_config_rec *con
     /* Return the semantic "newly persisted" result — succeed only when the
      * scratch code was durably recorded AND was not already present. I/O
      * failure (run_scratch_op -> false) is fail-closed -> false. */
-    if (!run_scratch_op(r, user, conf, totp_config, code, true, &res))
+    if (!run_scratch_op(r, user, conf, totp_config, code, &res))
         return false;
     return (res == 0);
 }
@@ -1160,12 +1146,6 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
     }
     /* Scratch codes */
     else {
-        /* D4 (F4): deny a scratch code that has already been consumed */
-        if (is_scratch_consumed(r, user, conf, totp_config, user_code)) {
-            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                          "scratch code already consumed for user \"%s\"", user);
-            return AUTH_DENIED;
-        }
         for (i = 0; i < totp_config->scratch_codes_count; ++i) {
 
             ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
@@ -1173,41 +1153,38 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
 
             if (totp_config->scratch_codes[i] == user_code) {
                 /* second-factor AND-walk: named provider must also grant.
-                 * Checked BEFORE invalidating/consuming so a wrong second-factor
+                 * Checked BEFORE consuming so a wrong second-factor
                  * password does not burn the scratch code. */
                 if (!mfa_second_factor_grants(r, user, conf, mfa_pw)) {
                     ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                                   "second-factor auth failed for user \"%s\"", user);
                     return AUTH_DENIED;
                 }
-                if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
-                    /* D4 (F4): fail closed — a scratch grant is only valid once
-                     * its permanent code is durably persisted. A
-                     * non-APR_SUCCESS consume (I/O failure, no state dir) denies
-                     * rather than leave the code reusable. */
-                    if (!consume_scratch_code(r, user, conf, totp_config, user_code)) {
-                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                                      "scratch code for user \"%s\" could not be "
-                                      "recorded as consumed; access denied",
-                                      user);
-                        return AUTH_DENIED;
-                    }
-                    if (is_session_cookie_available()) {
-                        token =
-                            generate_authn_token(r, timestamp, user_code,
-                                                 totp_config);
-                        tmp = apr_psprintf(r->pool, "%8.8u", user_code);
-                        if (token && tmp)
-                            set_session_auth(r, user, tmp, token);
-                    }
-
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                  "access granted for user \"%s\" based on scratch code",
+                /* D4 (F4): fail closed — grant only once the code is durably
+                 * persisted. consume_scratch_code appends `.scratch-consumed`
+                 * under the D1 `.lock` and returns "newly persisted"
+                 * (status==APR_SUCCESS AND res==0); a pre-existing entry
+                 * (reuse) or I/O failure yields false -> deny. */
+                if (!consume_scratch_code(r, user, conf, totp_config, user_code)) {
+                    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                  "scratch code for user \"%s\" could not be "
+                                  "recorded as consumed; access denied",
                                   user);
-                    return AUTH_GRANTED;
-                } else
-                    /* fail authentication attempt */
-                    break;
+                    return AUTH_DENIED;
+                }
+                if (is_session_cookie_available()) {
+                    token =
+                        generate_authn_token(r, timestamp, user_code,
+                                             totp_config);
+                    tmp = apr_psprintf(r->pool, "%8.8u", user_code);
+                    if (token && tmp)
+                        set_session_auth(r, user, tmp, token);
+                }
+
+                ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                              "access granted for user \"%s\" based on scratch code",
+                              user);
+                return AUTH_GRANTED;
             }
         }
     }

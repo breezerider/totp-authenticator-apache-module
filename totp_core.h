@@ -40,7 +40,6 @@ typedef struct {
     apr_time_t      exp;
     unsigned int    res;
     apr_time_t      now;   /* wall-clock anchor for cb_verify_code (always set) */
-    bool            append_membership; /* D4/fix: true=append new code, false=read-only check */
 } totp_file_helper_cb_data;
 
 typedef bool (*totp_file_helper_cb)(const void *new_entry, const void *old_entry,

@@ -519,11 +519,10 @@ F3_rating_limit_default(abts_suite *suite)
 
 /* F4 scratch-code permanent consumption. Drive the real `cb_scratch_consumed`
  * through the pure helper's read-modify-rename on temp scratch-consumed files.
- * `append=false` is a pure read-only check (never creates/writes),
- * `append=true` appends the consumed code. A consumed code is recorded once. */
+ * Append-only (consume): the code is recorded once, forever. */
 static void
 F4_scratch_run(abts_case *tc, totp_user_config *cfg, const char *filepath,
-               unsigned int code, apr_time_t ts, bool append,
+               unsigned int code, apr_time_t ts,
                totp_file_helper_cb_data *cb, int *res)
 {
     totp_scratch_entry e;
@@ -533,7 +532,6 @@ F4_scratch_run(abts_case *tc, totp_user_config *cfg, const char *filepath,
     e.code = code;
     memset(cb, 0, sizeof(*cb));
     cb->conf = cfg;
-    cb->append_membership = append;
     st = check_n_update_file_helper_pure(p, log_dummy, NULL, filepath,
                                          &e, sizeof(e), cb_scratch_consumed, cb,
                                          NULL, NULL, NULL, NULL);
@@ -563,6 +561,7 @@ static void
 F4_scratch_consumed_case(abts_case *tc, void *data)
 {
     const char *filepath = apr_pstrcat(p, temp_dir, "/f4_scratch", NULL);
+    const char *codespath = apr_pstrcat(p, temp_dir, "/f4_scratch.codes", NULL);
     totp_file_helper_cb_data cb;
     totp_user_config cfg;
     int res;
@@ -570,45 +569,46 @@ F4_scratch_consumed_case(abts_case *tc, void *data)
     (void) data;
 
     apr_file_remove(filepath, p); /* start clean */
+    apr_file_remove(codespath, p);
     memset(&cfg, 0, sizeof(cfg));
     cfg.rate_limit_seconds = 3000;
 
-    /* 1. first use: append=false read-only on a missing file -> res 0, file
-     *    NOT created afterwards. Wall-clock base keeps `.ts` tmp names unique
-     *    across runs (stale tmp from a prior run would collide). */
+    /* 1. first use consume on a missing file -> res 0, one entry recorded.
+     *    Wall-clock base keeps `.ts` tmp names unique across runs. */
     t1 = apr_time_now();
-    F4_scratch_run(tc, &cfg, filepath, 111111, t1, false, &cb, &res);
-    ABTS_INT_EQUAL(tc, 0, res);
-    ABTS_TRUE(tc, F4_scratch_file_entry_count(filepath) == 0);
-    /* read-only first use must never create or pollute the state dir */
+    F4_scratch_run(tc, &cfg, filepath, 111111, t1, &cb, &res);
+    ABTS_INT_EQUAL(tc, 0, res);                       /* freshly consumed */
+    ABTS_INT_EQUAL(tc, 1, F4_scratch_file_entry_count(filepath));
+
+    /* AC6: a scratch consume must never touch the TOTP `.codes` file. */
     {
         apr_finfo_t finfo;
-        ABTS_TRUE(tc, apr_stat(&finfo, filepath, APR_FINFO_SIZE, p) == APR_ENOENT);
+        ABTS_TRUE(tc, apr_stat(&finfo, codespath, APR_FINFO_SIZE, p) == APR_ENOENT);
     }
 
-    /* 2. detect: consume (append=true) 111111, then append=false check finds it */
-    F4_scratch_run(tc, &cfg, filepath, 111111, t1, true, &cb, &res);
-    ABTS_INT_EQUAL(tc, 1, F4_scratch_file_entry_count(filepath));
+    /* 2. detect: consume 111111 again -> res 1 (already consumed), dedup */
     t2 = t1 + 1;
-    F4_scratch_run(tc, &cfg, filepath, 111111, t2, false, &cb, &res);
+    F4_scratch_run(tc, &cfg, filepath, 111111, t2, &cb, &res);
     ABTS_INT_EQUAL(tc, 1, res);                       /* consumed */
+    ABTS_INT_EQUAL(tc, 1, F4_scratch_file_entry_count(filepath)); /* no duplicate */
 
-    /* 3. no-evict: seed A, B (222222, 333333), then a fresh code -> res 0 */
-    F4_scratch_run(tc, &cfg, filepath, 222222, t2, true, &cb, &res);
+    /* 3. no-evict: seed B, C (222222, 333333), then a fresh code -> res 0.
+     *    The fresh consume appends, so four distinct codes are recorded. */
+    F4_scratch_run(tc, &cfg, filepath, 222222, t2, &cb, &res);
     t3 = t2 + 1;
-    F4_scratch_run(tc, &cfg, filepath, 333333, t3, true, &cb, &res);
+    F4_scratch_run(tc, &cfg, filepath, 333333, t3, &cb, &res);
     t4 = t3 + 1;
-    F4_scratch_run(tc, &cfg, filepath, 444444, t4, false, &cb, &res);
+    F4_scratch_run(tc, &cfg, filepath, 444444, t4, &cb, &res);
     ABTS_INT_EQUAL(tc, 0, res);                       /* 444444 not consumed */
-    ABTS_INT_EQUAL(tc, 3, F4_scratch_file_entry_count(filepath)); /* A,B,C kept */
+    ABTS_INT_EQUAL(tc, 4, F4_scratch_file_entry_count(filepath)); /* all four kept */
 
-    /* 4. append: file still holds all three seeded entries */
-    ABTS_INT_EQUAL(tc, 3, F4_scratch_file_entry_count(filepath));
+    /* 4. append: file still holds all four seeded entries */
+    ABTS_INT_EQUAL(tc, 4, F4_scratch_file_entry_count(filepath));
 
     /* 5. same-kept: consume an already-consumed code -> no duplicate */
     t5 = t4 + 1;
-    F4_scratch_run(tc, &cfg, filepath, 111111, t5, true, &cb, &res);
-    ABTS_INT_EQUAL(tc, 3, F4_scratch_file_entry_count(filepath));
+    F4_scratch_run(tc, &cfg, filepath, 111111, t5, &cb, &res);
+    ABTS_INT_EQUAL(tc, 4, F4_scratch_file_entry_count(filepath));
 
     /* callback-level Contract ACs */
     {
@@ -624,10 +624,10 @@ F4_scratch_consumed_case(abts_case *tc, void *data)
         o.code = 999999; cb.res = 0;
         ABTS_TRUE(tc, cb_scratch_consumed(&n, &o, &cb));       /* different kept */
         ABTS_INT_EQUAL(tc, 0, cb.res);                         /* not consumed */
-        cb.append_membership = false;
-        ABTS_TRUE(tc, !cb_scratch_consumed(&n, NULL, &cb));    /* pure check: never append */
-        cb.res = 0; cb.append_membership = true;
-        ABTS_TRUE(tc, cb_scratch_consumed(&n, NULL, &cb));     /* consume: may append */
+        cb.res = 0;
+        ABTS_TRUE(tc, cb_scratch_consumed(&n, NULL, &cb));     /* no prior match: may append */
+        cb.res = 1;
+        ABTS_TRUE(tc, !cb_scratch_consumed(&n, NULL, &cb));    /* prior match during scan: dedup, no append */
     }
 }
 abts_suite *
