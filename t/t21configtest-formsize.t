@@ -20,7 +20,7 @@ use File::Temp qw(tempdir);
 use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
-plan tests => 3;
+plan tests => 4;
 
 my $httpd = '/usr/sbin/httpd';
 if (! -x $httpd) {
@@ -57,6 +57,15 @@ subtest 'AC10: TOTPAuthFormSize 0 rejected' => sub {
         '<Location "/zero">    TOTPAuthFormSize 0    </Location>');
     ok($rc != 0 && $out =~ /positive integer \(bytes\)/,
        "configtest rejects TOTPAuthFormSize 0 (rc=$rc: $out)");
+};
+
+subtest 'H4: TOTPAuthFormSize > 1 MB rejected' => sub {
+    plan tests => 1;
+    local $TODO = 'H4: TOTPAuthFormSize 1048577 must be a configtest error';
+    my ($rc, $out) = configtest('',
+        '<Location "/huge">    TOTPAuthFormSize 1048577    </Location>');
+    ok($rc != 0 && $out =~ /1 MB upper bound \(1048576 bytes\)/,
+       "configtest rejects TOTPAuthFormSize 1048577 (rc=$rc: $out)");
 };
 
 subtest 'AC11: mod_session_crypto not loaded rejected' => sub {

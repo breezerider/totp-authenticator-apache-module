@@ -212,6 +212,8 @@ set_totp_auth_form_size(cmd_parms *cmd, void *offset, const char *value)
     apr_size_t n = (apr_size_t) apr_atoi64(value);
     if (n == 0)
         return "TOTPAuthFormSize: expected a positive integer (bytes)";
+    if (n > 1048576)
+        return "TOTPAuthFormSize: value exceeds the 1 MB upper bound (1048576 bytes)";
     *(apr_size_t *) ((char *) offset + (long) cmd->info) = n;
     return NULL;
 }
