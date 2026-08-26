@@ -116,6 +116,8 @@ AuthBasicProvider "totp"
 Require valid-user 
 TOTPAuthTokenDir "/path/to/google_autheticator" # must readable to user running Apache service
 TOTPAuthStateDir "/path/to/state" # must readable and writable to user running Apache service
+# if the per-user <stateDir>/<user>.lock cannot be opened, authentication is
+# denied rather than proceeding without locking (fail-closed)
 # consumed scratch codes persist in <stateDir>/<user>.scratch-consumed,
 # TOTPAuthExpires-independent, never cleaned, bounded ~160 B/user (10 x 16 B)
 TOTPAuthExpires 360 # optional, default 3600
@@ -260,6 +262,8 @@ credentials (shared secrets, TOTP codes, session tokens, passwords); the module
 now redacts them, so no credential value appears in the log.
 
 One very important thing is to make sure you have proper time synchronization. Use of a service such as NTP is highly recommended. Using a larger window of concurrently valid codes can help compensate for slop in time sync. A backward wall-clock step may expire a fresh cookie early; that is a safe failure — the client re-authenticates.
+
+If users suddenly get 401s with an error log line `could not open lock file`, check `chmod`/`chown`/`df` on `TOTPAuthStateDir` (full disk, SELinux, a container overlay filesystem). Since this release the module fails closed when the per-user `<stateDir>/<user>.lock` cannot be opened: authentication is denied instead of proceeding without locking.
 
 ## License
 

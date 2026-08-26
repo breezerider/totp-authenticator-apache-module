@@ -539,7 +539,7 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
 
     /* per-user exclusive lock: separate `.lock` fd, outliving the target's
-     * mmap cleanup; on open failure fall back to no-lock (non-fatal). */
+     * mmap cleanup; on open failure deny (fail-closed). */
     status = apr_file_open(&lock_fd,
                            apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
@@ -547,8 +547,8 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
                            r->pool);
     if (status != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "mark_code_invalid: could not open lock file, continuing without lock");
-        lock_fd = NULL;
+                      "mark_code_invalid: could not open lock file, denying authentication");
+        return false;
     }
 
     /* initialize callback data */
@@ -610,8 +610,8 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
     /* set code file path */
     code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
 
-    /* per-user exclusive lock (create-on-first-use, never deleted); fall back
-     * to no-lock (non-fatal) on open failure. */
+    /* per-user exclusive lock (create-on-first-use, never deleted); on open
+     * failure deny (fail-closed). */
     status = apr_file_open(&lock_fd,
                            apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
@@ -619,8 +619,8 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
                            r->pool);
     if (status != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "verify_totp_code: could not open lock file, continuing without lock");
-        lock_fd = NULL;
+                      "verify_totp_code: could not open lock file, denying authentication");
+        return false;
     }
 
     /* initialize callback data */
@@ -684,7 +684,8 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     /* set code file path */
     login_filepath = apr_psprintf(r->pool, "%s/%s.logins", conf->stateDir, user);
 
-    /* per-user exclusive lock (create-on-first-use); fall back to no-lock. */
+    /* per-user exclusive lock (create-on-first-use); on open failure deny
+     * (fail-closed). */
     status = apr_file_open(&lock_fd,
                            apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
@@ -692,8 +693,8 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
                            r->pool);
     if (status != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "check_rate_limit: could not open lock file, continuing without lock");
-        lock_fd = NULL;
+                      "check_rate_limit: could not open lock file, denying authentication");
+        return false;
     }
 
     /* initialize callback data */
@@ -752,8 +753,8 @@ run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
                            r->pool);
     if (status != APR_SUCCESS) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "scratch_consumed: could not open lock file, continuing without lock");
-        lock_fd = NULL;
+                      "scratch_consumed: could not open lock file, denying authentication");
+        return false;
     }
 
     memset(&cb, 0, sizeof(cb));

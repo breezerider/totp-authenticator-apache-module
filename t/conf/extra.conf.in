@@ -120,6 +120,27 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
+# Fail-closed Directory for R06 (H1): TOTPAuthDisallowReuse off + no rate limit
+# mirror /protected/reuseoffscratch/ so a valid code under a chmod-0000 .lock is
+# denied by the lock-open failure, not by reuse/rate-limit politics. Dedicated
+# `lockfail` fixture user so the chmod does not disturb any shared t/state/.
+<Directory "@serverroot@/htdocs/protected/lockfail">
+    AuthType Basic
+    AuthName "TOTP test-lockfail area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse off
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
 # Short-expiry Directory for R02 (session cookie replay after expiry).
 # Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
 <Directory "@serverroot@/htdocs/protected/shortexpiry">
