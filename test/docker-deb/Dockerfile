@@ -6,7 +6,7 @@ FROM debian:bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         apache2 apache2-dev build-essential cmake debhelper dh-apache2 \
-        libapr1-dev dpkg-dev \
+        dh-sequence-apache2 libapr1-dev dpkg-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
