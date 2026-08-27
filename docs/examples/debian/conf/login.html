@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head><title>Two-factor login</title></head>
+<body>
+  <form method="post" action="/protected">
+    <label>Username <input type="text" name="httpd_username"></label><br>
+    <label>Password <input type="password" name="httpd_password"></label><br>
+    <label>OTP code <input type="text" name="otp" autocomplete="one-time-code"></label><br>
+    <button type="submit">Log in</button>
+  </form>
+</body>
+</html>

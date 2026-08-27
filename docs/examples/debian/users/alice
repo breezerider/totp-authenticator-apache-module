@@ -1,0 +1,4 @@
+<base32-shared-secret>
+" RATE_LIMIT 5 300
+" WINDOW_SIZE 1
+12345678

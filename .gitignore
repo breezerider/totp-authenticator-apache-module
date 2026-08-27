@@ -20,3 +20,6 @@ t/logs/
 # IT runner runtime socket
 /it-run.sock
 t/scripts/it-run.sock
+
+# Debian packaging harness build artifacts
+test/docker-deb/*.deb
