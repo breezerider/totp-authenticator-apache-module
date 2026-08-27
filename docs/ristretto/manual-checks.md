@@ -370,3 +370,34 @@ host.
       _criterion:_ configtest with authn_file loaded + `TOTPAuthSecondFactorAuth file` but no `mod_session_crypto` fails naming `mod_session_crypto`. **Proven live:** `t21 .. ok`, `TODO passed: 1-2` (both subtests) in the PASS run.
 - [x] **deploy** · — · httpd.conf + module DSO · `TOTPAuthFormSize` new directive — operators with custom MFA deployments may set it to a non-default value; `configtest` validates. No migration — default 8192 unchanged, existing configs behave identically.
 - [x] **deploy** · — · README · `TOTPAuthFormSize` directive table entry + body cap / `LimitRequestBody` guidance + crypto configtest enforcement text in the second-factor section.
+
+## deb-packaging — Debian packaging (dh-apache2 + CMake)
+
+- [ ] **proves** · real-build-ready criterion `[human]` (AC: `dpkg-buildpackage` on a plain host builds the same .deb from committed `debian/`) · Debian/Ubuntu host with `build-essential debhelper dh-apache2 cmake apache2 apache2-dev libapr1-dev` · from a fresh checkout of `feature/deb-packaging`:
+      ```bash
+      dpkg-buildpackage -b -us -uc
+      ls -l ../libapache2-mod-authn-totp_1.0.0-1_*.deb
+      ```
+      _criterion:_ succeeds and emits `libapache2-mod-authn-totp_1.0.0-1_*.deb` from the committed `debian/` files — proves the files are not Docker-shaped.
+- [ ] **proves** · postinst auto-enable criterion `[human]` · Debian/Ubuntu host with Apache installed · install the built `.deb`, confirm the fresh-install auto-enable lands and the upgrade guard holds:
+      ```bash
+      sudo apt install ./libapache2-mod-authn-totp_1.0.0-1_*.deb   # or: sudo dpkg -i
+      ls -l /etc/apache2/mods-enabled/authn_totp.*                 # expect symlinks -> ../mods-available/
+      sudo apachectl -t                                             # expect syntax OK with authn_totp loaded
+      sudo dpkg -i libapache2-mod-authn-totp_1.0.0-1_*.deb          # reinstall (upgrade path, $2 set)
+      ```
+      _criterion:_ first install auto-enables (symlinks present, `apachectl -t` OK); a reinstall/upgrade does **not** re-fire `enmod` — enabled state preserved, not clobbered.
+- [ ] **proves** · gate-proof criterion `[auto]` (unit suite fails the package build on failure) at the dpkg level · Debian host with the build toolchain · deliberate negative probe:
+      ```bash
+      sed -i 's/return 0/return 1/' test/run_units.c   # force a unit gate failure
+      dpkg-buildpackage -b -us -uc >/tmp/dpkg.log 2>&1; echo "exit=$?"
+      git checkout test/run_units.c                     # restore
+      grep -E 'tests? failed|dh_auto_test|Error' /tmp/dpkg.log | tail
+      ```
+      _criterion:_ `dpkg-buildpackage` **fails** (non-zero) during `dh_auto_test` when a unit fails — proving the package gate is strict, unlike mod-tile's `|| echo "Ignoring test failures"`. The `-DTOTP_ENABLE_INTEGRATION_TESTS=OFF` in `debian/rules` makes the same build pass with no live httpd, so the failure is attributable to the unit failure.
+- [ ] **proves** · Docker harness AC-auto-3 (the `.deb` artifact + contents) · host with Docker + the repo on `feature/deb-packaging` · build the harness and confirm the `.deb` verifies:
+      ```bash
+      docker compose -f test/docker-deb/docker-compose.yml build
+      docker compose -f test/docker-deb/docker-compose.yml run --rm deb-build
+      ```
+      _criterion:_ build succeeds and `verify-deb.sh` reports `verify-deb: OK` — named `.deb` emitted with the DSO at `usr/lib/apache2/modules/`, the exact `LoadModule authn_totp_module` line, fresh-install-only postinst/prerm wiring, and `README.md` under `/usr/share/doc/`. (Docker is not available in the pull environment, so this proof waits on a human.)

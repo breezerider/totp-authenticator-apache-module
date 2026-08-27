@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = install ] ; then
+    # enable only on fresh installs, never on upgrades
+    if [ -z "$2" ] ; then
+        if [ ! -f /etc/apache2/mods-enabled/authn_totp.load ] ; then
+            if [ -e /usr/share/apache2/apache2-maintscript-helper ] ; then
+                . /usr/share/apache2/apache2-maintscript-helper
+                apache2_invoke enmod authn_totp
+            fi
+        fi
+    fi
+fi
+
+#DEBHELPER#

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(mod_authn_totp C)
+project(mod_authn_totp VERSION 1.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -54,11 +54,17 @@ add_custom_target(install-module
 
 # CTest: unit runs run_units; integration runs t/TEST (deploy/env-gated).
 include(CTest)
+# Default ON (dev workflow runs BOTH suites); the Debian build passes
+# -DTOTP_ENABLE_INTEGRATION_TESTS=OFF so integration (live-httpd) is never
+# registered in the chroot where a live httpd cannot run. unit stays registered
+# and dh_auto_test still FAILS the build on unit failure.
+option(TOTP_ENABLE_INTEGRATION_TESTS "Build the live-httpd integration suite" ON)
 if(BUILD_TESTING)
   add_test(NAME unit COMMAND run_units)
-  # Deploy/env-gated (needs a real httpd in PATH + installed DSO).
-  add_test(NAME integration
-      COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/t/TEST
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/t)
-  set_tests_properties(integration PROPERTIES DEPENDS unit)
+  if(TOTP_ENABLE_INTEGRATION_TESTS)
+    add_test(NAME integration
+        COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/t/TEST
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/t)
+    set_tests_properties(integration PROPERTIES DEPENDS unit)
+  endif()
 endif()

@@ -1,6 +1,13 @@
 .git
 .ristretto
 build/
+obj-*
+# stale debian build residue (would poison a harness dpkg-buildpackage COPY .)
+debian/.debhelper
+debian/files
+debian/tmp/
+debian/*.substvars
+debian/*.debhelper.log
 docs/
 t/conf/httpd.conf
 t/conf/apache_test_config.pm

@@ -90,6 +90,19 @@ commands through it. Used for tests that need root-owned `stateDir` or
 `httpd.conf` perms. Stdlib Python only. Don't run it from the agent
 context — it belongs in the privileged shell.
 
+### Debian packaging — CMake gate proof
+
+The `debian/` tree is gated by `scripts/check-deb-packaging.sh` (run from the
+repo root). It proves the CMake-side package criteria: `project()` declares
+`VERSION 1.0.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` option defaults ON and
+gates the `integration` CTest registration, and a configure with the option
+OFF (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`, exactly what `debian/rules`
+passes) builds the DSO + unit suite and runs the registered (unit-only)
+tests with no live httpd required. The `.deb`-artifact proof lives in the
+Docker test harness (`test/docker-deb/`, see `docs/ristretto/manual-checks.md`
+§deb-packaging); the committed `debian/` files must stay valid for a plain
+host-side `dpkg-buildpackage -b -us -uc`.
+
 ## Fixture conventions
 
 Fixture users live in `t/conf/<username>` (per-user token files). The
