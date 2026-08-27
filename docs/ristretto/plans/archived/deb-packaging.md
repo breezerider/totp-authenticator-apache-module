@@ -17,7 +17,9 @@
   - `debian/` tree: `control`, `rules`, `changelog` (1.0.0-1), `copyright`, `source/format` (`3.0 (native)`), `libapache2-mod-authn-totp.apache2`, `authn_totp.load`.
   - `debian/libapache2-mod-authn-totp.postinst` / `.prerm` — auto-enable/disable via `apache2_invoke`, fresh-install-only guard (mod-tile-style, option A).
   - `debian/libapache2-mod-authn-totp.docs` → `README.md` (shipped to `/usr/share/doc/`).
-  - `CMakeLists.txt` changes: `project(mod_authn_totp VERSION 1.0.0 C)`; new `option(TOTP_ENABLE_INTEGRATION_TESTS ...)` gating the `integration` CTest test.
+  - `CMakeLists.txt` changes: `project(mod_authn_totp VERSION 1.0.0 LANGUAGES C)`; new `option(TOTP_ENABLE_INTEGRATION_TESTS ...)` (default ON) gating the `integration` CTest test.
+  - `AGENTS.md` — "Debian packaging — CMake gate proof" section documenting `scripts/check-deb-packaging.sh`.
+  - `.dockerignore` — excludes stale debian/CMake build residue so the harness `COPY .` stays clean.
   - Docker test harness (build/run, not packaged): emits `libapache2-mod-authn-totp_*.deb`.
 - Consumes: —
 - Decisions:
@@ -52,3 +54,38 @@
 - Parallel-with: —
 
 status: planned
+
+status: needs-human
+
+## Evidence
+
+All CMake-side auto criteria proven green; `.deb`-artifact proof waits on a
+human host/Docker env.
+
+- **AC-auto-1/2/4 (CMake + option + build passes)**: `scripts/check-deb-packaging.sh`
+  → `check-deb-packaging: OK`. Proves `project(mod_authn_totp VERSION 1.0.0
+  LANGUAGES C)`, the `TOTP_ENABLE_INTEGRATION_TESTS` option default ON (both
+  `unit` and `integration` registered), and configure `-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`
+  (the exact flag `debian/rules` passes) builds the DSO + unit suite and runs
+  the registered (unit-only) `ctest` — 1/1 Passed, no live httpd.
+- **AC-auto-3 (`.deb` artifact + contents)**: pending human — Docker not
+  available in the pull env. Harness `test/docker-deb/` (Dockerfile +
+  docker-compose.yml + verify-deb.sh) built; proof deferred to the manual
+  check §deb-packaging.
+- **Gate**: `gates: test ✓` (verify runs the full CMake build + unit suite).
+- **Review**: `review: 4 findings resolved` — 1 bug (`.dockerignore` now
+  excludes stale debian/CMake build residue that would poison the harness
+  `COPY .`) + 3 lean. Two lean deliberately kept: (a) hand-rolled
+  fresh-install-only `apache2_invoke enmod/dismod` guard in postinst/prerm is
+  the Contract's spec'd option A (mod-tile-style), kept as the single source
+  of truth rather than relying on dh_apache2's default enable; (b) the Docker
+  harness being the sole `.deb` proof is per-Contract — the host-side
+  `dpkg-buildpackage` is the matching `[human]` check. Lean #3 fixed in-repo:
+  `scripts/check-deb-packaging.sh` is documented in AGENTS.md under the
+  "Debian packaging — CMake gate proof" heading (repo's `check-A-standalone.sh`
+  convention; no CI exists in this repo to wire it further).
+- **Provides drift corrections**: `Provides:` matched as-built — the CMake
+  `project()` line landed as `LANGUAGES C` (required by CMake's
+  VERSION-with-languages syntax), and `debian/rules` carries no
+  `override_dh_auto_test` (deliberate: the default ctest gate is the strict one).
+- Commit: `28a5a5f` (branch `feature/deb-packaging`).
