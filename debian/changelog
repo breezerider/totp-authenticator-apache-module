@@ -1,4 +1,4 @@
-libapache2-mod-authn-totp (1.0.0-1) unstable; urgency=medium
+libapache2-mod-authn-totp (1.0.0) unstable; urgency=medium
 
   * Initial Debian packaging (dh-apache2, dh --buildsystem=cmake).
     Unit tests gate the build; integration tests are skipped via

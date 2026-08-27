@@ -376,15 +376,15 @@ host.
 - [ ] **proves** · real-build-ready criterion `[human]` (AC: `dpkg-buildpackage` on a plain host builds the same .deb from committed `debian/`) · Debian/Ubuntu host with `build-essential debhelper dh-apache2 cmake apache2 apache2-dev libapr1-dev` · from a fresh checkout of `feature/deb-packaging`:
       ```bash
       dpkg-buildpackage -b -us -uc
-      ls -l ../libapache2-mod-authn-totp_1.0.0-1_*.deb
+      ls -l ../libapache2-mod-authn-totp_1.0.0_*.deb
       ```
-      _criterion:_ succeeds and emits `libapache2-mod-authn-totp_1.0.0-1_*.deb` from the committed `debian/` files — proves the files are not Docker-shaped.
+      _criterion:_ succeeds and emits `libapache2-mod-authn-totp_1.0.0_*.deb` from the committed `debian/` files — proves the files are not Docker-shaped.
 - [ ] **proves** · postinst auto-enable criterion `[human]` · Debian/Ubuntu host with Apache installed · install the built `.deb`, confirm the fresh-install auto-enable lands and the upgrade guard holds:
       ```bash
-      sudo apt install ./libapache2-mod-authn-totp_1.0.0-1_*.deb   # or: sudo dpkg -i
+      sudo apt install ./libapache2-mod-authn-totp_1.0.0_*.deb   # or: sudo dpkg -i
       ls -l /etc/apache2/mods-enabled/authn_totp.*                 # expect symlinks -> ../mods-available/
       sudo apachectl -t                                             # expect syntax OK with authn_totp loaded
-      sudo dpkg -i libapache2-mod-authn-totp_1.0.0-1_*.deb          # reinstall (upgrade path, $2 set)
+      sudo dpkg -i libapache2-mod-authn-totp_1.0.0_*.deb          # reinstall (upgrade path, $2 set)
       ```
       _criterion:_ first install auto-enables (symlinks present, `apachectl -t` OK); a reinstall/upgrade does **not** re-fire `enmod` — enabled state preserved, not clobbered.
 - [ ] **proves** · gate-proof criterion `[auto]` (unit suite fails the package build on failure) at the dpkg level · Debian host with the build toolchain · deliberate negative probe:

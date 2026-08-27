@@ -19,4 +19,4 @@ RUN cd /src && dpkg-buildpackage -b -us -uc
 
 COPY test/docker-deb/verify-deb.sh /usr/local/bin/verify-deb.sh
 RUN chmod +x /usr/local/bin/verify-deb.sh
-RUN verify-deb.sh /libapache2-mod-authn-totp_1.0.0-1_*.deb
+RUN verify-deb.sh /libapache2-mod-authn-totp_1.0.0_*.deb
