@@ -395,9 +395,9 @@ host.
       grep -E 'tests? failed|dh_auto_test|Error' /tmp/dpkg.log | tail
       ```
       _criterion:_ `dpkg-buildpackage` **fails** (non-zero) during `dh_auto_test` when a unit fails — proving the package gate is strict, unlike mod-tile's `|| echo "Ignoring test failures"`. The `-DTOTP_ENABLE_INTEGRATION_TESTS=OFF` in `debian/rules` makes the same build pass with no live httpd, so the failure is attributable to the unit failure.
-- [ ] **proves** · Docker harness AC-auto-3 (the `.deb` artifact + contents) · host with Docker + the repo on `feature/deb-packaging` · build the harness and confirm the `.deb` verifies:
+- [x] **proves** · Docker harness AC-auto-3 (the `.deb` artifact + contents) · host with Docker + the repo on `feature/deb-packaging` · build the harness and confirm the `.deb` verifies:
       ```bash
       docker compose -f test/docker-deb/docker-compose.yml build
       docker compose -f test/docker-deb/docker-compose.yml run --rm deb-build
       ```
-      _criterion:_ build succeeds and `verify-deb.sh` reports `verify-deb: OK` — named `.deb` emitted with the DSO at `usr/lib/apache2/modules/`, the exact `LoadModule authn_totp_module` line, fresh-install-only postinst/prerm wiring, and `README.md` under `/usr/share/doc/`. (Docker is not available in the pull environment, so this proof waits on a human.)
+      _criterion:_ build succeeds and `verify-deb.sh` reports `verify-deb: OK` — named `.deb` emitted with the DSO at `usr/lib/apache2/modules/`, the exact `LoadModule authn_totp_module` line, fresh-install-only postinst/prerm wiring, and `README.md` under `/usr/share/doc/`. **Proven:** `verify-deb: OK` — DSO, `authn_totp.load`, README.md.gz, postinst/prerm all present in the built `.deb`.

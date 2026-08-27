@@ -68,10 +68,16 @@ human host/Docker env.
   `unit` and `integration` registered), and configure `-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`
   (the exact flag `debian/rules` passes) builds the DSO + unit suite and runs
   the registered (unit-only) `ctest` — 1/1 Passed, no live httpd.
-- **AC-auto-3 (`.deb` artifact + contents)**: pending human — Docker not
-  available in the pull env. Harness `test/docker-deb/` (Dockerfile +
-  docker-compose.yml + verify-deb.sh) built; proof deferred to the manual
-  check §deb-packaging.
+- **AC-auto-3 (`.deb` artifact + contents)**: **proven** — Docker harness run
+  (`docker compose -f test/docker-deb/docker-compose.yml build` + `run --rm
+  deb-build`) → `verify-deb: OK`. The built `.deb` carries the DSO at
+  `usr/lib/apache2/modules/mod_authn_totp.so`, `authn_totp.load` in
+  `mods-available/`, `README.md.gz` under `/usr/share/doc/`, and the
+  fresh-install-only postinst/prerm wiring. Two harness fixes landed during
+  the proof: `dh-sequence-apache2` added to the image (dpkg-checkbuilddeps
+  unmet-dep abort) and `debian/libapache2-mod-authn-totp.install` added
+  (load file was not being placed; mod-tile 0.6.1-2 ships both the `.apache2`
+  line and a `.install` file — mirrored).
 - **Gate**: `gates: test ✓` (verify runs the full CMake build + unit suite).
 - **Review**: `review: 4 findings resolved` — 1 bug (`.dockerignore` now
   excludes stale debian/CMake build residue that would poison the harness
