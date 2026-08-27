@@ -36,19 +36,12 @@ form-login flow.
 ### `conf/example.conf` — Apache site config
 
 ```apache
-# The Debian package installs the DSO and wires the module; a2enmod enables it.
-# LoadModule authn_totp_module /usr/lib/apache2/modules/mod_authn_totp.so
+# Debian 12 module loading is done via a2enmod, NOT explicit LoadModule
+# (see the Deploying steps below — enable authn_totp, socache_shmcb,
+# auth_form, authn_file, session, session_cookie, session_crypto).
 
-# Server-side session cache provider (required for the session-cookie path).
-LoadModule socache_shmcb_module /usr/lib/apache2/mod_socache_shmcb.so
+# Server-side session cache provider (a2enmod socache_shmcb).
 TOTPAuthSessionCache shmcb
-
-# MFA form-login modules (required when TOTPAuthSecondFactorAuth is set).
-LoadModule auth_form_module       /usr/lib/apache2/modules/mod_auth_form.so
-LoadModule authn_file_module      /usr/lib/apache2/modules/mod_authn_file.so
-LoadModule session_module         /usr/lib/apache2/modules/mod_session.so
-LoadModule session_cookie_module  /usr/lib/apache2/modules/mod_session_cookie.so
-LoadModule session_crypto_module   /usr/lib/apache2/modules/mod_session_crypto.so
 
 <VirtualHost *:80>
     ServerName example.test
@@ -145,22 +138,33 @@ by the user running Apache (`www-data`). If a per-user
 Run these on the Debian 12 host (as root or via `sudo`):
 
 ```bash
-# 1. Install the package (module DSO + a2enmod wiring).
+# 1. Install the package (module DSO + load wiring). The postinst auto-enables
+#    authn_totp on a fresh install; a2enmod below is idempotent either way.
 sudo apt install ./libapache2-mod-authn-totp_1.0.0_*.deb
-sudo a2enmod authn_totp
 
-# 2. Create the token/state directories and the password file.
+# 2. Enable the modules the site config needs. Module loading is owned by
+#    a2enmod (which symlinks mods-enabled -> mods-available); the site config
+#    deliberately has NO LoadModule lines.
+sudo a2enmod authn_totp          # from the package
+sudo a2enmod socache_shmcb       # session-cache provider
+sudo a2enmod auth_form           # custom login form (MFA form-login)
+sudo a2enmod authn_file          # second-factor password provider
+sudo a2enmod session             # session persistence
+sudo a2enmod session_cookie      # browser session cookie
+sudo a2enmod session_crypto      # encrypted session cookie (required for 2FA)
+
+# 3. Create the token/state directories and the password file.
 sudo mkdir -p /var/lib/totp/users /var/lib/totp/state
 sudo cp docs/examples/debian/users/alice /var/lib/totp/users/alice
 sudo htpasswd -c /var/lib/totp/users/htpasswd alice   # set the second-factor password
 sudo chown -R www-data:www-data /var/lib/totp/state
 
-# 3. Install the site config + login form.
+# 4. Install the site config + login form.
 sudo cp docs/examples/debian/conf/example.conf /etc/apache2/sites-available/example.conf
 sudo mkdir -p /var/www/example
 sudo cp docs/examples/debian/conf/login.html /var/www/example/login.html
 
-# 4. Enable the site, validate, restart.
+# 5. Enable the site, validate, reload.
 sudo a2ensite example
 sudo apachectl configtest
 sudo systemctl reload apache2
