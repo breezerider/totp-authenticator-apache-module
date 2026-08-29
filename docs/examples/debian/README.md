@@ -18,6 +18,9 @@ form-login flow.
 /var/lib/totp/
 ├── users/                           # TOTPAuthTokenDir — one token file per user
 └── state/                           # TOTPAuthStateDir — runtime state
+/var/www/example/
+├── login.html                       # custom login form (a2enmod auth_form)
+└── protected.html                   # the protected page (Alias /protected)
 ```
 
 ## The flow
@@ -37,7 +40,7 @@ form-login flow.
 
 ```apache
 # Debian 12 module loading is done via a2enmod, NOT explicit LoadModule
-# (see the Deploying steps below — enable authn_totp, socache_shmcb,
+# (see the Deploying steps below — enable authn_totp, socache_shmcb, request,
 # auth_form, authn_file, session, session_cookie, session_crypto).
 
 # Server-side session cache provider (a2enmod socache_shmcb).
@@ -46,7 +49,11 @@ TOTPAuthSessionCache shmcb
 <VirtualHost *:80>
     ServerName example.test
 
-    # The custom login form (see login.html below).
+    # Site root.
+    DocumentRoot /var/www/example
+
+    # The protected page and the custom login form.
+    Alias /protected  /var/www/example/protected.html
     Alias /login.html /var/www/example/login.html
 
     <Location "/protected">
@@ -100,6 +107,21 @@ The form must POST `httpd_username`, `httpd_password` and `otp`
 </html>
 ```
 
+### `conf/protected.html` — the protected page
+
+The resource `Alias /protected` serves (and the `<Location>` guards). The login
+form POSTs to `/protected`; on success the client lands here:
+
+```html
+<!DOCTYPE html>
+<html>
+<head><title>Protected</title></head>
+<body>
+  <p>You're logged in!</p>
+</body>
+</html>
+```
+
 ### `users/alice` — per-user token file
 
 The token file format is documented in
@@ -147,6 +169,7 @@ sudo apt install ./libapache2-mod-authn-totp_1.0.0_*.deb
 #    deliberately has NO LoadModule lines.
 sudo a2enmod authn_totp          # from the package
 sudo a2enmod socache_shmcb       # session-cache provider
+sudo a2enmod request             # mod_auth_form dependency (form-body handling)
 sudo a2enmod auth_form           # custom login form (MFA form-login)
 sudo a2enmod authn_file          # second-factor password provider
 sudo a2enmod session             # session persistence
@@ -159,10 +182,11 @@ sudo cp docs/examples/debian/users/alice /var/lib/totp/users/alice
 sudo htpasswd -c /var/lib/totp/users/htpasswd alice   # set the second-factor password
 sudo chown -R www-data:www-data /var/lib/totp/state
 
-# 4. Install the site config + login form.
+# 4. Install the site config, login form and protected page.
 sudo cp docs/examples/debian/conf/example.conf /etc/apache2/sites-available/example.conf
 sudo mkdir -p /var/www/example
-sudo cp docs/examples/debian/conf/login.html /var/www/example/login.html
+sudo cp docs/examples/debian/conf/login.html    /var/www/example/login.html
+sudo cp docs/examples/debian/conf/protected.html /var/www/example/protected.html
 
 # 5. Enable the site, validate, reload.
 sudo a2ensite example
