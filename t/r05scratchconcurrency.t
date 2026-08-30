@@ -10,12 +10,12 @@ use Test::More;
 
 plan tests => 4;
 
-my $code1 = '12345678';   # first-use scratch for fixture user 'scratchreuse'
+my $code1 = '12345678';   # first-use scratch for fixture user 'r05scratchreuse'
 my $code2 = '87654321';   # different unused scratch for the same user
 my $url   = 'http://127.0.0.1:18080/protected/reuseoffscratch/';
 
 # 1: 50 concurrent same scratch, 20 at a time -> 1x200 + 49x401, no 5xx.
-my $out = `ab -n 50 -c 20 -v 2 -A scratchreuse:$code1 $url 2>&1`;
+my $out = `ab -n 50 -c 20 -v 2 -A r05scratchreuse:$code1 $url 2>&1`;
 my $non2 = ($out =~ /Non-2xx responses:\s+(\d+)/) ? $1 : '0';
 # Complete requests == 50 counts 2xx + 4xx + 5xx, so it binds the burst to 50
 # handled responses; -v 2 emits the per-response code lines ab sees, whose
@@ -27,10 +27,10 @@ ok $out !~ /Response code not 2xx \(\s*5\d\d\s*\)/,
    'no 5xx in the 50 concurrent burst (401 only, never a 500/crash)';
 
 # 3. follow-up: same scratch code (now permanently consumed) -> 401.
-my $re = GET "$url", username => 'scratchreuse', password => $code1;
+my $re = GET "$url", username => 'r05scratchreuse', password => $code1;
 ok $re->code == 401, 'same scratch code sequential follow-up -> 401';
 
 # 4. different unused scratch code -> 200.
 my $other = GET '/protected/reuseoffscratch/',
-                username => 'scratchreuse', password => $code2;
+                username => 'r05scratchreuse', password => $code2;
 ok $other->code == 200, 'different unused scratch code -> 200';

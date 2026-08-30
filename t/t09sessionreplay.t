@@ -18,7 +18,7 @@ plan tests => 4;
 
 # 1) valid session cookie replayed on same server -> 2xx (socache-served)
 # Dedicated `t09fresh` user: `t05validcookie.t` runs earlier in the same
-# 30-second window against the shared `cookiefresh` user, consuming its TOTP
+# 30-second window against the shared `t05cookiefresh` user, consuming its TOTP
 # code (TOTPAuthDisallowReuse On). This test needs a fresh code to mint a
 # session cookie, so it uses its own user.
 my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));

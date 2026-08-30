@@ -1,6 +1,6 @@
 # R06 — H1 fail-closed: `<stateDir>/<user>.lock` open failure must deny (401)
 # + APLOG_ERR naming the user, not 2xx-with-log-noise (the run-1 F1 lost-update
-# race). Privileged env (root chmod) required; skip-pending via it-run socket.
+# race).
 
 use strict;
 use warnings FATAL => 'all';
@@ -16,7 +16,7 @@ plan tests => 3;
 
 my $root = dirname(__FILE__);
 my $state = "$root/state";
-my $lock  = "$state/lockfail.lock";
+my $lock  = "$state/r06lockfail.lock";
 my $code  = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
 # seed the .lock so chmod 0000 targets an existing file (apr_file_open CREATE
@@ -33,7 +33,7 @@ my $pos = -s $log;
 system("chmod 0000 $lock");
 {
     local $TODO = 'H1: lock open failure must deny (401), not 2xx-with-log-noise';
-    my $denied = GET '/protected/lockfail/', username => 'lockfail', password => $code;
+    my $denied = GET '/protected/lockfail/', username => 'r06lockfail', password => $code;
     ok $denied->code == 401, "lock open failure (chmod 0000 .lock) -> 401 not 2xx";
 }
 
@@ -45,10 +45,10 @@ if (-f $log) {
     $body = do { local $/; <$fh> };
     close $fh;
 }
-ok $body =~ /could not open lock file/ && $body =~ /lockfail/,
-   'APLOG_ERR "could not open lock file" naming user lockfail logged';
+ok $body =~ /could not open lock file/ && $body =~ /r06lockfail/,
+   'APLOG_ERR "could not open lock file" naming user r06lockfail logged';
 
 # 3: restore perms -> next valid code succeeds (deny was lock-open, not burn).
 system("chmod 0666 $lock");
-my $ok = GET '/protected/lockfail/', username => 'lockfail', password => $code;
+my $ok = GET '/protected/lockfail/', username => 'r06lockfail', password => $code;
 ok $ok->code == 200, "restored perms: valid code -> 2xx (fail-closed was lock-open specific)";

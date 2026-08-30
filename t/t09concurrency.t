@@ -1,5 +1,5 @@
 # T09 — AC5/AC8: 20 concurrent clients all send the SAME valid TOTP code
-# against a dedicated DISALLOW_REUSE user (`raceconcurrency`). The per-user
+# against a dedicated DISALLOW_REUSE user (`t09raceconcurrency`). The per-user
 # `.lock` serializes .codes access; cb_check_code bumps res because
 # disallow_reuse is true, so every replay is rejected -> exactly 1x200, 49x401
 # in one 30-second window. A leaked/never-released lock would deadlock the
@@ -21,18 +21,18 @@ plan tests => 2;
 
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 my $url = 'http://127.0.0.1:18080/protected/';
-my $cmd = "ab -n 50 -c 20 -A raceconcurrency:$code $url";
+my $cmd = "ab -n 50 -c 20 -A t09raceconcurrency:$code $url";
 my $out = `$cmd 2>&1`;
 
 ok($out =~ /Non-2xx responses:\s+49\s*/ && $out =~ /Complete requests:\s+50\s*/,
-   'usernoreuse 50x20 same code: 1x200 / 49x401 under lock');
+   't09raceconcurrency 50x20 same code: 1x200 / 49x401 under lock');
 
 # Follow-up: every request must return promptly (200 for the fresh window code
 # being the only acceptable 2xx; others 401). A leaked lock would deadlock any
 # of these, so each must complete with a bounded, valid auth response.
 my $all_bounded = 1;
 for (1 .. 50) {
-    my $c = GET '/protected/', username => 'raceconcurrency', password => $code;
+    my $c = GET '/protected/', username => 't09raceconcurrency', password => $code;
     $all_bounded = 0 unless $c->is_success || $c->code == 401;
 }
 ok $all_bounded, 'follow-up requests all complete under lock (no deadlock)';

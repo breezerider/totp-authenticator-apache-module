@@ -17,7 +17,7 @@ use Test::More;
 plan tests => 10;
 
 # valid auth -> "access granted", no secret/code (AC4)
-# Dedicated `totpfresh` for the fresh code; see t/TEST — the suite shares one
+# Dedicated `r04totpfresh` for the fresh code; see t/TEST — the suite shares one
 # 30-second window but each freshness test needs its own user so an earlier
 # test does not consume the code (TOTPAuthDisallowReuse On).
 #
@@ -33,7 +33,7 @@ my $pos          = -s $log;
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua    = Apache::TestRequest::user_agent();
-my $first = GET '/protected/', username => 'totpfresh', password => $code;
+my $first = GET '/protected/', username => 'r04totpfresh', password => $code;
 ok $first->code == 200, 'valid TOTP code -> 2xx';
 
 # keep the SAME UA + cookie jar (no reset): the session cookie minted above

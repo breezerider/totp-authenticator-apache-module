@@ -15,7 +15,7 @@ plan tests => 2;
 
 my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 
-# Dedicated `cookiefresh` fixture: the suite runs serially inside ONE 30-second
+# Dedicated `t05cookiefresh` fixture: the suite runs serially inside ONE 30-second
 # TOTP window sharing t/state/. Under server-wide TOTPAuthDisallowReuse On, a
 # `testuser` already consumed by an earlier test would be replay-rejected and
 # no session cookie would be issued. A dedicated user keeps "first Basic with
@@ -24,7 +24,7 @@ my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua    = Apache::TestRequest::user_agent();
 my $first = GET '/protected/',
-    username => 'cookiefresh',
+    username => 't05cookiefresh',
     password => $code;
 ok $first->code == 200, "first Basic auth with valid TOTP -> 200";
 

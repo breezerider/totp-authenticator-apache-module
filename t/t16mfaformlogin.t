@@ -1,7 +1,4 @@
-# T16 — totp-second-factor live form-login MFA (criterion H1, [human]).
-# Requires a privileged env (real httpd + mod_auth_form + mod_session +
-# mod_authn_file + mod_session_crypto) via the IT helper. Runs by
-# ./t/scripts/it-run.py './t/TEST ./t/t16mfaformlogin.t'.
+# T16 — totp-second-factor live form-login MFA.
 # POST httpd_username+httpd_password+otp -> 2xx when both valid; 401 when
 # either wrong.
 

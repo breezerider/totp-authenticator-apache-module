@@ -1,6 +1,4 @@
-# T21 — negative configtest checks (AC10 + AC11).
-# Requires the live privileged env (the it-run socket drills into t/TEST,
-# which boots Apache as root, so /usr/sbin/httpd -t runs privileged here).
+# T21 — negative configtest checks.
 # Marked red-TODO in the repo idiom (r03/r02): each configtest rejection is the
 # *target* behaviour. When the module enforces it, the suite reports
 # "TODO passed" and the criterion is proven. A regression that stops enforcing
@@ -88,10 +86,10 @@ subtest 'AC11: mod_session_crypto not loaded rejected' => sub {
 subtest 'E1: malformed config files -> 401 not 5xx' => sub {
     binmode STDOUT, ':utf8';
     my @users = (
-        ['e1nowindow',  'WINDOW_SIZE value missing'],
-        ['e1norate',    'RATE_LIMIT count missing'],
-        ['e1noratesec', 'RATE_LIMIT seconds missing'],
-        ['e1nopass',    'no base32 secret (no passphrase)'],
+        ['t21e1nowindow',  'WINDOW_SIZE value missing'],
+        ['t21e1norate',    'RATE_LIMIT count missing'],
+        ['t21e1noratesec', 'RATE_LIMIT seconds missing'],
+        ['t21e1nopass',    'no base32 secret (no passphrase)'],
     );
     plan tests => scalar @users;
     local $TODO = 'E1: malformed config must 401 (NULL-guard), not crash';

@@ -122,7 +122,7 @@ documented test vector.
 `t/conf/extra.conf.in` Directory blocks SHARE `t/state/`. A code burnt
 for a user in `<Directory /protected/>` is burnt for the same user in
 `/protected/reuseoff/` too. Use dedicated usernames when isolation
-matters (pattern: `scratchreuse`, `alignusr`, `totpfresh`).
+matters (pattern: `r05scratchreuse`, `t20alignusr`, `r04totpfresh`).
 
 `t/state/` is wiped by `t/TEST` but `t/conf/` fixtures persist. Adding
 a new fixture user requires editing `t/conf/extra.conf.in` AND creating

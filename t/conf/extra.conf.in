@@ -55,7 +55,7 @@ TOTPAuthSessionCache shmcb
 
     <RequireAll>
         Require valid-user
-        Require not user denyuser
+        Require not user t07denyuser
     </RequireAll>
 </Directory>
 
@@ -101,7 +101,7 @@ TOTPAuthSessionCache shmcb
 # Disallow-reuse opt-out Directory for E2 (R05): TOTPAuthDisallowReuse off lets
 # a captured scratch code be submitted N times concurrently; consume_scratch_code
 # must deny every replay after the first (semantic res==0). Dedicated
-# /protected/reuseoffscratch/ htdocs + dedicated scratchreuse fixture user so the
+# /protected/reuseoffscratch/ htdocs + dedicated r05scratchreuse fixture user so the
 # permanent .scratch-consumed record is not shared with any other test.
 <Directory "@serverroot@/htdocs/protected/reuseoffscratch">
     AuthType Basic
@@ -123,7 +123,7 @@ TOTPAuthSessionCache shmcb
 # Fail-closed Directory for R06 (H1): TOTPAuthDisallowReuse off + no rate limit
 # mirror /protected/reuseoffscratch/ so a valid code under a chmod-0000 .lock is
 # denied by the lock-open failure, not by reuse/rate-limit politics. Dedicated
-# `lockfail` fixture user so the chmod does not disturb any shared t/state/.
+# `r06lockfail` fixture user so the chmod does not disturb any shared t/state/.
 <Directory "@serverroot@/htdocs/protected/lockfail">
     AuthType Basic
     AuthName "TOTP test-lockfail area"

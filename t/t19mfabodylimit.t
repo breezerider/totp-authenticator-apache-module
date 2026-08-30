@@ -1,6 +1,4 @@
-# T19 — F-R3-1 MFA body-cache cap (criterion AC8, [human]).
-# Requires a privileged env via the IT helper
-# (`./t/scripts/it-run.py './t/TEST ./t/t19mfabodylimit.t'`).
+# T19 — F-R3-1 MFA body-cache cap.
 # /protected/mfa/bodylimit sets TOTPAuthFormSize 256. The module side-caches the
 # POST body and rejects a body over the cap with 413 (APR_ENOSPC ->
 # ap_map_http_request_error -> HTTP_REQUEST_ENTITY_TOO_LARGE).
