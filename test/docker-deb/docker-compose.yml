@@ -1,6 +1,0 @@
-services:
-  deb-build:
-    build:
-      context: ../..
-      dockerfile: test/docker-deb/Dockerfile
-    image: libapache2-mod-authn-totp-deb:1.0.0

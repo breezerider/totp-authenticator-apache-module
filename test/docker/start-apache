@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+cat /totp-provisioned
+
+a2dissite 000-default
+
+echo "Enabled sites:"
+
+ls -l /etc/apache2/sites-enabled/
+
+echo
+echo "Apache config:"
+
+apachectl -t -S 2>&1
+
+echo "Starting Apache Web Server:"
+
+# Apache gets grumpy about PID files pre-existing
+rm -f /usr/local/apache2/logs/httpd.pid
+
+apachectl -k start "$@" 2>&1
+
+tail -f /var/log/apache2/*
