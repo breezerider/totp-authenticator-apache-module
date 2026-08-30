@@ -903,6 +903,10 @@ static void
 mfa_insert_filter(request_rec * r)
 {
     request_rec *main = r->main ? r->main : r;
+    int is_post;
+    if (!(is_post = (main->method_number == M_POST))) {
+        return;                                            /* fail early */
+    }
     /* Dedup per-request (on r->request_config), NOT on main's: mod_auth_form
      * reads the POST body from a SUBREQUEST (mod_auth_form.c:983-995) that is
      * created before our hook runs, so the snapshot must be installed on the
@@ -913,15 +917,14 @@ mfa_insert_filter(request_rec * r)
         return;
     totp_auth_config_rec *conf =
         ap_get_module_config(main->per_dir_config, &authn_totp_module);
-    int is_post  = (main->method_number == M_POST);
+    if (!conf || !conf->second_factor_set)
+        return;                                            /* C6: not installed */
     /* content_type is not yet parsed into main->content_type when the
      * insert_filter hook runs — read the Content-Type header directly. */
     const char *ct = apr_table_get(main->headers_in, "Content-Type");
     int form     = (ct &&
                     ap_cstr_casecmpn(ct,
                                      "application/x-www-form-urlencoded", 33) == 0) ? 1 : 0;
-    if (!conf || !conf->second_factor_set)
-        return;                                              /* C6: not installed */
     if (!totp_sf_should_install(conf->second_factor_set, is_post, form))
         return;                                            /* C5 gate */
     /* pre-create the cache holder on the MAIN request -> it doubles as the
