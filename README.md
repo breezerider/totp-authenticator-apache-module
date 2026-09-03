@@ -268,6 +268,8 @@ One very important thing is to make sure you have proper time synchronization. U
 
 If users suddenly get 401s with an error log line `could not open lock file`, check `chmod`/`chown`/`df` on `TOTPAuthStateDir` (full disk, SELinux, a container overlay filesystem). Since this release the module fails closed when the per-user `<stateDir>/<user>.lock` cannot be opened: authentication is denied instead of proceeding without locking.
 
+A crash mid-write (killed httpd child, OOM, or a `SIGKILL` during a request) may leave an orphan scratch file in `TOTPAuthStateDir`, named `<user>.codes.<random-hex>` or `<user>.logins.<random-hex>`. Such orphans do **not** block subsequent authentications — every helper call now picks a fresh 8-byte random suffix, so a colliding name is not produced. Orphans are not auto-cleaned; the operator may reap stale `*.codes.*` / `*.logins.*` files older than the TOTP window (`TOTPAuthExpires` + slop) with a cron or filesystem sweep. A 401 with an error log line `could not create temporary file` distinguishes an orphan / full-disk failure from a credential mismatch.
+
 ## License
 
 The ASF licenses this software to You under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License.  You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0

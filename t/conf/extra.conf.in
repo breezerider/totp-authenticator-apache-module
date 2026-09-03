@@ -141,6 +141,60 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
+# tmp-collision-fix IT (t22reuseoffconcur): dedicated user +
+# `/protected/reuseoffconcur/` Directory with `TOTPAuthDisallowReuse off`
+# so a same-code burst under the lock produces 50x200 (not the
+# disallow-reuse 1x200/49x401 split). Shared `t/state/` per AGENTS.md
+# rule; the dedicated username + Directory keep the per-user scratch /
+# codes / lock files isolated from every other test's traffic. The
+# random tmp-name fix means EEXIST is no longer surfaced as a spurious
+# Mismatch under concurrent same-window requests.
+# `TOTPAuthRateLimitDefault 0 0` disables the server floor (default
+# 5/300) so 50x20 same-code requests are NOT rate-limited mid-burst
+# (5x200 + 45x401); mirrors `/protected/reuseoffscratch/` (line 115)
+# and `/protected/lockfail/` (line 136).
+# tmp-create-failure IT (t/r07errlogfailures): dedicated user +
+# `/protected/r07tmpcreatefail/` Directory with `TOTPAuthDisallowReuse off`
+# + no rate limit so a single valid TOTP code under a locked-down stateDir
+# produces 401 with the `could not create temporary file` log string (AC-5
+# IT proof: tmp-create path is isolated from the lock-open path via a
+# pre-created 0666 lock file + stateDir chmod 0555; codes-dir-as-directory
+# is pre-created 0000 to mirror the originally-proposed mechanism shape
+# but is not the operative fail point — see test body + plan AC-5 entry).
+<Directory "@serverroot@/htdocs/protected/r07tmpcreatefail">
+    AuthType Basic
+    AuthName "TOTP test r07tmpcreatefail area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse off
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
+<Directory "@serverroot@/htdocs/protected/reuseoffconcur">
+    AuthType Basic
+    AuthName "TOTP test reuse-off concur area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse off
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
 # Short-expiry Directory for R02 (session cookie replay after expiry).
 # Overrides the 360s default so r02sessionexpiry.t sleeps 4s instead of 361s.
 <Directory "@serverroot@/htdocs/protected/shortexpiry">

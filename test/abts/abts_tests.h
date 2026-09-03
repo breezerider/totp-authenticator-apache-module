@@ -54,6 +54,8 @@ abts_suite *F3_rating_limit_off_cap(abts_suite *suite);
 abts_suite *F3_rating_limit_off_none(abts_suite *suite);
 abts_suite *F7_disallow_reuse_on(abts_suite *suite);
 abts_suite *F7_disallow_reuse_off(abts_suite *suite);
+abts_suite *F_tmp_collision_random_names(abts_suite *suite);
+abts_suite *F_lock_acquire_fail_closed(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -84,6 +86,8 @@ const struct testlist {
     {F3_rating_limit_off_none},
     {F7_disallow_reuse_on},
     {F7_disallow_reuse_off},
+    {F_tmp_collision_random_names},
+    {F_lock_acquire_fail_closed},
     {G10_config_parser_null_guard},
     {G11_second_factor},
     {G11_sf_field_routing},

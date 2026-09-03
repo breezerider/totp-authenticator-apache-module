@@ -484,8 +484,27 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_size_t      entry_pos;
     apr_time_t      entry_time;
     const char     *file_data;
+    unsigned char   rand_bytes[8];   /* tmp-name uniqueness: 8 random bytes */
+    char            rand_hex[17];    /* 16 lowercase hex chars + NUL */
 
-    tmp_filepath = apr_psprintf(pool, "%s.%" APR_TIME_T_FMT, filepath, timestamp);
+    /* tmp-name uniqueness (Decision-2 / tmp-collision-fix): 8 random bytes
+     * -> 16 lowercase hex chars. NOT timestamp-based: concurrent requests
+     * in the same 30s TOTP window compute the same timestamp and would all
+     * race on the same `<target>.<ts>` tmp path -> EXCL|CREATE EEXIST
+     * before the per-user .lock is reached, misattributed as auth Mismatch.
+     * The 8 random bytes give 64 bits of entropy and cross-pid / cross-thread
+     * / cross-restart uniqueness without a dir scan on the hot path. */
+    status = apr_generate_random_bytes(rand_bytes, sizeof(rand_bytes));
+    if (status != APR_SUCCESS) {
+        log(log_ctx, TOTP_LOG_ERR, status,
+            "totp_update_file_helper: could not generate random bytes for tmp name");
+        return status;
+    }
+    apr_snprintf(rand_hex, sizeof(rand_hex),
+                 "%02x%02x%02x%02x%02x%02x%02x%02x",
+                 rand_bytes[0], rand_bytes[1], rand_bytes[2], rand_bytes[3],
+                 rand_bytes[4], rand_bytes[5], rand_bytes[6], rand_bytes[7]);
+    tmp_filepath = apr_psprintf(pool, "%s.%s", filepath, rand_hex);
 
     status = apr_file_open(&tmp_file, tmp_filepath,
                            APR_FOPEN_EXCL |
@@ -502,8 +521,23 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
         return status;
     }
 
-    if (lock_fd && lock_fn)
-        lock_fn(lock_fd, APR_FLOCK_EXCLUSIVE, lock_ctx);
+    if (lock_fd && lock_fn) {
+        status = lock_fn(lock_fd, APR_FLOCK_EXCLUSIVE, lock_ctx);
+        if (APR_SUCCESS != status) {
+            /* Lock-acquire failure is fail-closed (Decision-3 / lock-failclosed
+             * sibling: open-failure was already fail-closed; the acquire path
+             * discarded its return and ran read-modify-rename lockless — same
+             * lock, same critical section). Deny the request, do not touch
+             * the target file. Distinct log string from tmp-create so
+             * operators can distinguish infra breakage from credential
+             * failure (Decision-4 / error attribution). */
+            log(log_ctx, TOTP_LOG_ERR, status,
+                "totp_update_file_helper: could not acquire lock for \"%s\"",
+                filepath);
+            apr_file_close(tmp_file);
+            return status;
+        }
+    }
 
     status = apr_file_open(&target_file, filepath,
                            APR_FOPEN_READ,
