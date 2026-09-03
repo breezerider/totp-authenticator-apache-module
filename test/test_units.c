@@ -394,6 +394,16 @@ spy_unlock(apr_file_t *fd, void *ctx)
     (void) ctx; return APR_SUCCESS;
 }
 
+/* U2 stub: lock_fn returns failure (e.g. apr_file_lock EGENERAL on
+ * NFS / stale fd / interrupted syscall). Helper must bail fail-closed
+ * and NOT execute read-modify-rename. */
+static apr_status_t
+failing_lock(apr_file_t *fd, int mode, void *ctx)
+{
+    (void) fd; (void) mode; (void) ctx;
+    return APR_EGENERAL;
+}
+
 static void
 F1_lock_taken_case(abts_case *tc, void *data)
 {
@@ -465,6 +475,177 @@ F1_lock_taken(abts_suite *suite)
 {
     suite = abts_add_suite(suite, "F1_lock_taken");
     abts_run_test(suite, F1_lock_taken_case, NULL);
+    return suite;
+}
+
+/* F_tmp_collision_random_names — the tmp-name suffix is no longer the
+ * TOTP-window timestamp; it is 8 random bytes. Pre-create the
+ * deterministic name the pre-fix helper WOULD have used; the new helper
+ * must still succeed (random suffix -> EXCL CREATE on the random name
+ * succeeds, the leftover deterministic file is unused). Old code
+ * returned EEXIST at totp_core.c:498 and never reached the read+rename;
+ * new code reaches read+rename on a different random-named tmp.
+ *
+ * Run the helper 100 times in a tight loop with the recording logger:
+ * each iteration picks a fresh random suffix, so the EXCL CREATE on a
+ * different random-named tmp must never collide (with the pre-created
+ * det_name OR with any other iteration's transient tmp). A regression to
+ * pid-based or microsecond-ts-based suffix would collide under same-pid /
+ * same-microsecond concurrency and at least one iteration would surface
+ * EEXIST -> TOTP_LOG_ERR (caught by ASSERT_WARNS). */
+static void
+u1_clean_leftovers(void)
+{
+    apr_dir_t  *d;
+    apr_finfo_t fi;
+    if (apr_dir_open(&d, temp_dir, p) != APR_SUCCESS)
+        return;
+    while (apr_dir_read(&fi, APR_FINFO_NAME, d) == APR_SUCCESS) {
+        if (strncmp(fi.name, "u1_target.", 10) == 0) {
+            apr_file_remove(apr_pstrcat(p, temp_dir, "/", fi.name, NULL), p);
+        }
+    }
+    apr_dir_close(d);
+}
+
+static void
+F_tmp_collision_random_names_case(abts_case *tc, void *data)
+{
+    const char       *filepath = apr_pstrcat(p, temp_dir, "/u1_target", NULL);
+    const char       *lockfile = apr_pstrcat(p, temp_dir, "/u1_lock", NULL);
+    apr_file_t       *lock_fd = NULL;
+    apr_status_t      st;
+    totp_user_config  cfg;
+    totp_file_helper_cb_data cb;
+    apr_time_t        ts = apr_time_from_sec(100);
+    /* the deterministic name the pre-fix helper would have constructed */
+    const char       *det_name = apr_psprintf(p, "%s.%" APR_TIME_T_FMT,
+                                              filepath, ts);
+    int               i;
+    (void) data;
+    current_tc = tc;
+
+    u1_clean_leftovers();
+    st = apr_file_remove(filepath, p);
+    if (APR_STATUS_IS_ENOENT(st))
+        st = APR_SUCCESS;
+    /* pre-create the deterministic-name tmp file (any content). New helper
+     * picks a random suffix and ignores this; old helper would EEXIST here. */
+    {
+        apr_file_t *f;
+        ABTS_TRUE(tc, apr_file_open(&f, det_name,
+                                     APR_FOPEN_CREATE | APR_FOPEN_WRITE,
+                                     APR_UREAD | APR_UWRITE, p) == APR_SUCCESS);
+        apr_file_close(f);
+    }
+
+    st = apr_file_open(&lock_fd, lockfile,
+                       APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                       APR_UREAD | APR_UWRITE, p);
+    ABTS_TRUE(tc, st == APR_SUCCESS);
+
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = &cfg;
+
+    /* 100 iterations: fresh random suffix each call -> EXCL CREATE must
+     * never collide with the pre-created det_name OR with any other
+     * iteration's transient tmp. A regression to pid/ts-based suffix
+     * (same process, same microsecond) would surface EEXIST -> a warn. */
+    spy_acquires = 0; spy_releases = 0;
+    for (i = 0; i < 100; i++) {
+        g_warn_count = 0;
+        st = check_n_update_file_helper_pure(p, log_recording, 0, filepath,
+                                             &ts, sizeof(ts),
+                                             cb_rate_limit, &cb,
+                                             lock_fd, spy_lock, spy_unlock, NULL);
+        ABTS_TRUE(tc, st == APR_SUCCESS);
+        ABTS_INT_EQUAL(tc, 0, g_warn_count);
+    }
+    /* at least one acquire/release proves we reached the lock path */
+    ABTS_TRUE(tc, spy_acquires >= 1);
+    ABTS_TRUE(tc, spy_releases >= 1);
+
+    /* cleanup u1_target.* leftovers (the pre-created det_name and any
+     * random-named tmp a future failure path might leave). Target
+     * u1_target itself is left intact (matches F1 convention). */
+    u1_clean_leftovers();
+
+    apr_file_close(lock_fd);
+    current_tc = NULL;
+}
+abts_suite *
+F_tmp_collision_random_names(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_tmp_collision_random_names");
+    abts_run_test(suite, F_tmp_collision_random_names_case, NULL);
+    return suite;
+}
+
+static void
+F_lock_acquire_fail_closed_case(abts_case *tc, void *data)
+{
+    const char       *filepath = apr_pstrcat(p, temp_dir, "/u2_target", NULL);
+    const char       *lockfile = apr_pstrcat(p, temp_dir, "/u2_lock", NULL);
+    apr_file_t       *lock_fd = NULL;
+    apr_file_t       *f;
+    apr_size_t        n;
+    char              buf[64];
+    apr_status_t      st;
+    totp_user_config  cfg;
+    totp_file_helper_cb_data cb;
+    apr_time_t        ts = apr_time_from_sec(200);
+    (void) data;
+    current_tc = tc;
+
+    st = apr_file_remove(filepath, p);
+    if (APR_STATUS_IS_ENOENT(st))
+        st = APR_SUCCESS;
+
+    /* pre-create the target with known content; helper must NOT touch it
+     * if it bails at lock-acquire (no read, no rename). */
+    st = apr_file_open(&f, filepath,
+                       APR_FOPEN_CREATE | APR_FOPEN_WRITE | APR_FOPEN_TRUNCATE,
+                       APR_UREAD | APR_UWRITE, p);
+    ABTS_TRUE(tc, st == APR_SUCCESS);
+    n = strlen("PRECOPY");
+    apr_file_write(f, "PRECOPY", &n);
+    apr_file_close(f);
+
+    st = apr_file_open(&lock_fd, lockfile,
+                       APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
+                       APR_UREAD | APR_UWRITE, p);
+    ABTS_TRUE(tc, st == APR_SUCCESS);
+
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&cb, 0, sizeof(cb));
+    cb.conf = &cfg;
+
+    spy_acquires = 0; spy_releases = 0;
+    st = check_n_update_file_helper_pure(p, log_dummy, 0, filepath,
+                                         &ts, sizeof(ts),
+                                         cb_rate_limit, &cb,
+                                         lock_fd, failing_lock, spy_unlock, NULL);
+    /* fail-closed: the lock_fn failure is propagated, NOT swallowed. */
+    ABTS_TRUE(tc, st != APR_SUCCESS);
+    ABTS_TRUE(tc, st == APR_EGENERAL);
+    /* no read-modify-rename executed: target file content unchanged. */
+    ABTS_TRUE(tc, apr_file_open(&f, filepath, APR_FOPEN_READ,
+                                APR_FPROT_OS_DEFAULT, p) == APR_SUCCESS);
+    n = sizeof(buf) - 1;
+    ABTS_TRUE(tc, apr_file_read(f, buf, &n) == APR_SUCCESS);
+    buf[n] = '\0';
+    ABTS_TRUE(tc, strcmp(buf, "PRECOPY") == 0);
+    apr_file_close(f);
+
+    apr_file_close(lock_fd);
+    current_tc = NULL;
+}
+abts_suite *
+F_lock_acquire_fail_closed(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_lock_acquire_fail_closed");
+    abts_run_test(suite, F_lock_acquire_fail_closed_case, NULL);
     return suite;
 }
 
