@@ -13,9 +13,11 @@ License: Apache-2.0
    (vendored from Apache Portable Runtime 1.7.5, per NOTICE)
 
 Files: docs/FILEFORMAT.md
-Copyright: google/google-authenticator-libpam contributors
+Copyright: 2011-2026 the module authors (see git history)
+          google/google-authenticator-libpam contributors
 License: Apache-2.0
-   (vendored from google-authenticator-libpam, per NOTICE)
+   (adapted from google-authenticator-libpam, per NOTICE; deviations
+    documented in `## Deviations from the upstream format`)
 
 License: Apache-2.0
  Licensed under the Apache License, Version 2.0 (the "License");
