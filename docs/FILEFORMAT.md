@@ -1,12 +1,13 @@
 # Google Authenticator user-file format
 
-This file is vendored verbatim from
+This document describes the per-user configuration file that this module reads
+(`TOTPAuthTokenDir/<user>`). It is derived from the upstream format
+documented by
 [google/google-authenticator-libpam](https://github.com/google/google-authenticator-libpam/blob/master/FILEFORMAT)
-(commit fetched against `master`), under the Apache License, Version 2.0.
-It describes the per-user configuration file that this module reads
-(`TOTPAuthTokenDir/<user>`). This module uses a TOTP subset of the format:
-the base32 secret on the first line, quoted option lines, and 8-digit
-scratch codes.
+(used here under the Apache License, Version 2.0). This module uses a TOTP
+subset of the format: the base32 secret on the first line, quoted option
+lines, and 8-digit scratch codes. Differences from upstream are
+documented in the final section.
 
 ---
 
@@ -65,10 +66,14 @@ Currently, the following options are recognized:
     be initialized to 1.
 
   WINDOW_SIZE n
-    the default window size is 3, allowing up to one extra valid token
-    before and after the currently active one. This might be too restrictive
-    if the client and the server experience significant time skew.
-    You can provide a parameter to increase the login window size from 3 to "n"
+    "n" is the one-sided offset of the time-based login window. The module
+    accepts TOTP codes for steps −n through +n relative to the current step
+    (each step is 30 seconds). WINDOW_SIZE n therefore yields 2n+1 valid
+    steps: n*30s of codes before the current step, the current step, and
+    n*30s of codes after.
+
+    The default when this line is absent is 0: only the current step's code
+    is accepted (1 valid code).
 
     In counter-based mode, this option is the number of valid tokens after
     the currently active one.  The default is almost certainly too restrictive
@@ -79,3 +84,12 @@ Any all-numeric sequence of eight-digit numbers are randomly generated
 one-time scratch code tokens. The user can enter any arbitrary
 one-time code to log into his account. The code will then be removed
 from the file.
+
+
+## Deviations from the upstream format
+
+- `WINDOW_SIZE`: the upstream document states the default window size is 3
+  and that `WINDOW_SIZE n` sets the total window size to `n`. This module
+  treats `n` as a one-sided offset and accepts `2n+1` valid TOTP steps
+  (steps `−n` through `+n`). The default when `WINDOW_SIZE` is absent is
+  `0`, meaning only the current 30s step's code is accepted (1 valid code).

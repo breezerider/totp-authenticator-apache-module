@@ -13,6 +13,8 @@ LICENSE) is vendored from the Apache Portable Runtime (APR) 1.7.5 and is
 licensed under the Apache License, Version 2.0. The relevant portions were
 developed by The Apache Software Foundation.
 
-docs/FILEFORMAT.md is vendored from
-google/google-authenticator-libpam (https://github.com/google/google-authenticator-libpam),
-licensed under the Apache License, Version 2.0.
+docs/FILEFORMAT.md is derived from
+google/google-authenticator-libpam (https://github.com/google/google-authenticator-libpam).
+The upstream text is included/adapted under the Apache License, Version 2.0;
+this module's own prose (the introduction, the WINDOW_SIZE rewrite, and the
+## Deviations from the upstream format section) is also Apache-2.0.
