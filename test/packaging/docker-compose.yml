@@ -3,7 +3,7 @@ services:
     build:
       context: ../..
       dockerfile: test/docker-deb/Dockerfile
-    image: libapache2-mod-authn-totp-deb:1.0.0
+    image: libapache2-mod-authn-totp-deb:1.1.0
     container_name: authn-totp
     hostname: authn-totp
     ports:
