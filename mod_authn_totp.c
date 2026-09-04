@@ -71,6 +71,22 @@ totp_log_apache(void *log_ctx, int level, apr_status_t status,
     ap_log_rerror(APLOG_MARK, level, status, r, "%s", buf);
 }
 
+/* state-dir-sweep: server-scope log shim for post_config — ap_log_error (no
+ * request_rec available at post_config). Forwards level verbatim; the pure
+ * core emits TOTP_LOG_WARNING (4) which maps to APLOG_WARNING server-side. */
+static void
+totp_log_apache_post_config(void *log_ctx, int level, apr_status_t status,
+                            const char *fmt, ...)
+{
+    (void) log_ctx;
+    char buf[1024];
+    va_list va;
+    va_start(va, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, va);
+    va_end(va);
+    ap_log_error(APLOG_MARK, level, status, NULL, "%s", buf);
+}
+
 static APR_OPTIONAL_FN_TYPE(ap_session_load) *ap_session_load_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_get)  *ap_session_get_fn = NULL;
 static APR_OPTIONAL_FN_TYPE(ap_session_set)  *ap_session_set_fn = NULL;
@@ -97,6 +113,13 @@ struct mfa_body_cache {
 };
 
 /* Helper functions */
+
+/* state-dir-sweep: parse-time registry of resolved stateDir paths. Lazily
+ * allocated in pconf on the first TOTPAuthStateDir directive; the values
+ * are a string "1" marker (truthy — keys are the data we iterate).
+ * Forward-declared above the config-rec so set_totp_auth_config_path can
+ * append to it. */
+static apr_hash_t *totp_state_dir_registry = NULL;
 
 /* Module configuration */
 
@@ -148,7 +171,28 @@ create_authn_totp_server_config(apr_pool_t *p, server_rec *s)
 static const char *
 set_totp_auth_config_path(cmd_parms *cmd, void *offset, const char *path)
 {
-    return ap_set_file_slot(cmd, offset, path);
+    const char *rv = ap_set_file_slot(cmd, offset, path);
+    if (rv != NULL)
+        return rv;
+    /* state-dir-sweep: TOTPAuthStateDir also feeds the parse-time registry.
+     * TOTPAuthTokenDir is unrelated — its files are user credentials, not
+     * state, and live in a separate directory. */
+    if (offset == (void *) APR_OFFSETOF(totp_auth_config_rec, stateDir)
+        && path != NULL) {
+        const char *resolved;
+        if (totp_state_dir_registry == NULL)
+            totp_state_dir_registry = apr_hash_make(cmd->pool);
+        if (totp_state_dir_registry == NULL)
+            return "TOTPAuthStateDir: out of memory allocating registry";
+        resolved = ap_server_root_relative(cmd->pool, path);
+        if (resolved == NULL)
+            resolved = path;
+        if (apr_hash_get(totp_state_dir_registry, resolved,
+                         APR_HASH_KEY_STRING) == NULL)
+            apr_hash_set(totp_state_dir_registry, resolved,
+                         APR_HASH_KEY_STRING, (void *) "1");
+    }
+    return NULL;
 }
 
 static const char *
@@ -1407,6 +1451,23 @@ authn_totp_post_config(apr_pool_t *pconf, apr_pool_t *plog,
     totp_session_server = s;
     apr_pool_cleanup_register(pconf, totp_session_instance,
                               totp_socache_cleanup, apr_pool_cleanup_null);
+
+    /* state-dir-sweep: walk the parse-time stateDir registry and reap crash
+     * orphans. No reliable cold-vs-graceful discriminator at post_config —
+     * always-graceful mtime-guard fallback (cold start has no young tmps
+     * because no child was running, so the guard reaps everything anyway). */
+    if (totp_state_dir_registry != NULL) {
+        apr_hash_index_t *hi;
+        for (hi = apr_hash_first(NULL, totp_state_dir_registry);
+             hi != NULL; hi = apr_hash_next(hi)) {
+            totp_sweep_stats st = totp_sweep_state_dir(ptemp,
+                (const char *) apr_hash_this_key(hi),
+                TOTP_SWEEP_GRACEFUL, totp_log_apache_post_config, NULL);
+            ap_log_error(APLOG_MARK, APLOG_INFO, 0, NULL,
+                "totp stateDir sweep: reaped=%d kept_young=%d warned=%d",
+                st.reaped_total, st.kept_young_total, st.warned_total);
+        }
+    }
 
     return OK;
 }
