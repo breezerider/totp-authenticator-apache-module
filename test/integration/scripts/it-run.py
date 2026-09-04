@@ -6,9 +6,9 @@ socket with group read/write perms so an unprivileged peer in the same group
 can drive integration-test commands and capture their output remotely.
 
 Usage (privileged env):
-    ./t/scripts/it-run.py [--socket PATH] [--gid N] [--mode MODE] [CMD ...]
+    ./test/integration/scripts/it-run.py [--socket PATH] [--gid N] [--mode MODE] [CMD ...]
 
-  --socket PATH  Unix socket path (default: t/scripts/it-run.sock).
+  --socket PATH  Unix socket path (default: test/integration/scripts/it-run.sock).
   --gid N        Group ID to own the socket (default: 100).
   --mode MODE    Socket file mode, octal (default: 0660).
   CMD            The single preloaded shell command that `RUN` executes.
@@ -28,7 +28,7 @@ Protocol (line-delimited text, one command per line, UTF-8):
 
 Security: anyone in the owning group can execute the preloaded command via
 this socket. The privileged env trusts that group. Bind the socket to a path
-only that group can reach (default lives under t/scripts/).
+only that group can reach (default lives under test/integration/scripts/).
 
 Stdlib only; no external deps.
 """
@@ -135,7 +135,7 @@ def make_listener(sock_path, gid, mode):
 def serve(sock_path, gid, mode, preloaded):
     srv = make_listener(sock_path, gid, mode)
     # Poll accept so we can notice the socket file being removed externally
-    # (e.g. `rm t/scripts/it-run.sock`) and recreate it — otherwise the server
+    # (e.g. `rm test/integration/scripts/it-run.sock`) and recreate it — otherwise the server
     # keeps running but is unreachable.
     srv.settimeout(1.0)
     print(f"it-run: listening on {sock_path} (mode {oct(mode)}, gid {gid}); "

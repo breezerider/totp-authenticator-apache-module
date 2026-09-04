@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-check for t/scripts/it-run.py — starts the server with a single
+# Self-check for test/integration/scripts/it-run.py — starts the server with a single
 # preloaded command, drives it via a Python Unix-socket client, asserts the
 # round-trip protocol. Exits 0 on pass.
 set -eu

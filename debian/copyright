@@ -7,7 +7,7 @@ Files: *
 Copyright: 2011-2026 the module authors (see git history)
 License: Apache-2.0
 
-Files: test/abts/*
+Files: test/unit/abts/*
 Copyright: The Apache Software Foundation
 License: Apache-2.0
    (vendored from Apache Portable Runtime 1.7.5, per NOTICE)

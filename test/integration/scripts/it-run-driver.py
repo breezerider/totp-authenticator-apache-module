@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Driver for t/scripts/it-run.py — connect to the live socket, RUN the
+"""Driver for test/integration/scripts/it-run.py — connect to the live socket, RUN the
 preloaded command, pipe output to stdout/stderr. Exit with the command's
 status code.
 
 Usage:
-    ./t/scripts/it-run-driver.py                        # default socket
-    ./t/scripts/it-run-driver.py --socket PATH           # explicit socket
-    ./t/scripts/it-run-driver.py --print-command         # also echo the
+    ./test/integration/scripts/it-run-driver.py                        # default socket
+    ./test/integration/scripts/it-run-driver.py --socket PATH           # explicit socket
+    ./test/integration/scripts/it-run-driver.py --print-command         # also echo the
                                                         # preloaded command
 
 Protocol (matches it-run.py):

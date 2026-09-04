@@ -25,7 +25,7 @@ The module is built with [CMake](https://cmake.org/) (out-of-source, into
 - `apache2-dev` (provides `apxs`) — Debian/Ubuntu
 - `libapr1-dev` (provides `apr-1-config`) and APR util — Debian/Ubuntu
 - `cmake` and a C compiler
-- For the integration suite (`t/TEST`): a running `httpd`, `Apache::Test`
+- For the integration suite (`test/integration/TEST`): a running `httpd`, `Apache::Test`
   (CPAN dist `Apache-Test`), and `Digest::HMAC_SHA1`.
 
 ### Build the module shared object
@@ -93,11 +93,11 @@ secret-log) cases:
 ctest --test-dir build -R '^integration$' --output-on-failure   # needs live httpd
 ```
 
-`t/00-cross-check.t` proves the Perl TOTP code generator used by the
+`test/integration/00-cross-check.t` proves the Perl TOTP code generator used by the
 integration suite agrees with the C core (RFC 6238 KAT vectors):
 
 ```
-prove -I t/lib t/00-cross-check.t
+prove -I test/integration/lib test/integration/00-cross-check.t
 ```
 
 4. Extend you existing site configuration with setting for basic authentication:

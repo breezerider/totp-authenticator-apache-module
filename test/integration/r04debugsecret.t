@@ -17,11 +17,11 @@ use Test::More;
 plan tests => 10;
 
 # valid auth -> "access granted", no secret/code (AC4)
-# Dedicated `r04totpfresh` for the fresh code; see t/TEST — the suite shares one
+# Dedicated `r04totpfresh` for the fresh code; see test/integration/TEST — the suite shares one
 # 30-second window but each freshness test needs its own user so an earlier
 # test does not consume the code (TOTPAuthDisallowReuse On).
 #
-# Scan scoping: t/TEST resets only t/state/, NOT the error_log, so the log
+# Scan scoping: test/integration/TEST resets only test/integration/state/, NOT the error_log, so the log
 # accumulates lines from every past run. Read only the bytes this test appends
 # (snapshot the size before the requests) so cross-run entries and Apache's
 # own microsecond timestamps (e.g. "...:59.654321") can't false-positive the

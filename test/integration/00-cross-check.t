@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 
-# t/00-cross-check.t — proves t/lib/TOTP.pm agrees with the C G5 KAT vectors
-# (test/test_units.c G5_generate_totp_code_case). Independent harness: does
+# test/integration/00-cross-check.t — proves test/integration/lib/TOTP.pm agrees with the C G5 KAT vectors
+# (test/unit/test_units.c G5_generate_totp_code_case). Independent harness: does
 # not require httpd; runs on any env with Perl + Digest::HMAC_SHA1.
 #
 # The integration t/response/*.pm modules use TOTP::code() to mint codes; this

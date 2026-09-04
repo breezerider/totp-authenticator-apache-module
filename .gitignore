@@ -5,21 +5,21 @@
 *.slo
 build/
 Testing/
-test/state/
-test/units
-test/run_units
-t/state/
+test/unit/state/
+test/unit/units
+test/unit/run_units
+test/integration/state/
 .ristretto/
 # Apache::Test generated runtime artifacts
-t/conf/httpd.conf
-t/conf/apache_test_config.pm
-t/conf/extra.conf
-t/htdocs/index.html
-t/logs/
+test/integration/conf/httpd.conf
+test/integration/conf/apache_test_config.pm
+test/integration/conf/extra.conf
+test/integration/htdocs/index.html
+test/integration/logs/
 
 # IT runner runtime socket
 /it-run.sock
-t/scripts/it-run.sock
+test/integration/scripts/it-run.sock
 
 # Debian packaging harness build artifacts
 test/docker-deb/*.deb

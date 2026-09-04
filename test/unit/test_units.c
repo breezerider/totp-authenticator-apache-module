@@ -1,7 +1,7 @@
 /* ABTS unit suite for feature B: green G1..G9 (current correct behavior) and
  * red F1..F8 (desired behavior against stubs). The vendored ABTS driver
- * (test/abts/abts.c, APR 1.7.5) declares `initialize()` (from APR's
- * testutil.h) and drives the suite registry in test/abts/abts_tests.h. */
+ * (test/unit/abts/abts.c, APR 1.7.5) declares `initialize()` (from APR's
+ * testutil.h) and drives the suite registry in test/unit/abts/abts_tests.h. */
 #include "abts.h"
 #include "totp_core.h"
 #include "test_fix.h"

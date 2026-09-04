@@ -1,0 +1,34 @@
+#!/usr/bin/perl
+
+use strict;
+use warnings;
+use File::Path qw(remove_tree);
+use File::Basename qw(dirname);
+use Cwd qw(abs_path);
+use Apache::Test;
+use Apache::TestRun;
+
+# Apache::Test's location-derived serverroot assumes cwd ends in a `t/`
+# directory (Apache/TestConfig.pm:216-217 fastcwd then pop_dir(_, 't')).
+# After the test-relocate move cwd is <repo>/test/integration — pop_dir's
+# last-segment-t strip doesn't match and the defaults for t_dir/serverroot/
+# t_conf/t_logs/t_state/documentroot resolve to non-existent paths under
+# <repo>/test/. Override every var explicitly so conf/, htdocs/, state/,
+# logs/ resolve relative to <repo>/test/integration.
+my $serverroot = abs_path(dirname(__FILE__));
+my $top_dir    = abs_path("$serverroot/../..");
+
+# Reset the runtime state dir so a previous integration run's consumed codes,
+# logins and scratch usage don't poison this run.
+remove_tree('state');
+mkdir 'state';
+
+Apache::TestRun->new(
+    top_dir      => $top_dir,
+    serverroot   => $serverroot,
+    t_dir        => $serverroot,
+    t_conf       => "$serverroot/conf",
+    t_logs       => "$serverroot/logs",
+    t_state      => "$serverroot/state",
+    documentroot => "$serverroot/htdocs",
+)->run(@ARGV);

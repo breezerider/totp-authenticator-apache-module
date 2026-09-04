@@ -17,7 +17,7 @@ mkdir -p "$ROOT/build"
 rm -f "$obj" "$smoke"
 
 gcc $CFLAGS $INC -c "$ROOT/totp_core.c" -o "$obj"
-gcc $CFLAGS $INC -c "$ROOT/test/static_A_totp_smoke.c" -o "$ROOT/build/smoke.o"
+gcc $CFLAGS $INC -c "$ROOT/test/unit/static_A_totp_smoke.c" -o "$ROOT/build/smoke.o"
 gcc $CFLAGS -o "$smoke" "$ROOT/build/smoke.o" "$obj" $APRLIB
 "$smoke"
 echo "check-A-standalone: OK"
