@@ -9,6 +9,7 @@
 #include "apr_lib.h"            /* for apr_isdigit, apr_isalnum */
 #include "apr_strings.h"        /* string manipulation routines */
 #include "apr_file_io.h"        /* file IO routines */
+#include "apr_file_info.h"      /* for APR_FINFO_NAME / APR_FINFO_MTIME */
 #include "apr_mmap.h"           /* for apr_mmap_t */
 #include "apr_encode.h"         /* for apr_pdecode_base32 */
 #include "apr_sha1.h"           /* for APR_SHA1_DIGESTSIZE */
@@ -811,4 +812,103 @@ bool
 totp_sf_should_install(bool second_factor_set, bool is_post, bool form_encoded)
 {
     return second_factor_set && is_post && form_encoded;
+}
+
+/* state-dir-sweep (state-dir-sweep): pure-APR dir walk + mtime + remove. */
+static void
+totp_sweep_log_dummy(void *ctx, int level, apr_status_t status, const char *fmt, ...)
+{
+    (void) ctx; (void) level; (void) status; (void) fmt;
+}
+
+static bool
+totp_sweep_match_orphan(const char *name)
+{
+    /* Match basenames of shape "<user>.codes.<something>" or
+     * "<user>.logins.<something>" where <something> is at least one char.
+     * Matches both pre-fix deterministic ("<user>.codes.<ts>") and post-fix
+     * random ("<user>.codes.<ts>.<rand8>") orphan shapes. Live base files
+     * lack the ".codes." / ".logins." substring; ".scratch-consumed" /
+     * ".lock" siblings are explicitly safe. */
+    const char *p;
+    p = strstr(name, ".codes.");
+    if (p != NULL && p[7] != '\0')
+        return true;
+    p = strstr(name, ".logins.");
+    if (p != NULL && p[8] != '\0')
+        return true;
+    return false;
+}
+
+totp_sweep_stats
+totp_sweep_state_dir(apr_pool_t *pool, const char *dir, totp_sweep_mode mode,
+                     totp_log_fn log, void *log_ctx)
+{
+    totp_sweep_stats st = {0, 0, 0};
+    apr_dir_t        *d;
+    apr_finfo_t       fi;
+    apr_status_t      rv;
+    apr_time_t        now = apr_time_now();
+    apr_time_t        cutoff = now - apr_time_from_sec(TOTP_SWEEP_GRACE_SECONDS);
+
+    if (log == NULL)
+        log = totp_sweep_log_dummy;
+
+    rv = apr_dir_open(&d, dir, pool);
+    if (rv != APR_SUCCESS) {
+        if (!APR_STATUS_IS_ENOENT(rv))
+            log(log_ctx, TOTP_LOG_ERR, rv,
+                "totp_sweep_state_dir: cannot open stateDir \"%s\"", dir);
+        return st;
+    }
+
+    while (apr_dir_read(&fi, APR_FINFO_NAME | APR_FINFO_MTIME, d) == APR_SUCCESS) {
+        const char *name;
+        const char *fullpath;
+
+        if (!(fi.valid & APR_FINFO_NAME))
+            continue;
+        name = fi.name;
+
+        if (!totp_sweep_match_orphan(name))
+            continue;
+
+        fullpath = apr_pstrcat(pool, dir, "/", name, NULL);
+
+        if (mode == TOTP_SWEEP_COLD) {
+            rv = apr_file_remove(fullpath, pool);
+            if (rv == APR_SUCCESS)
+                st.reaped_total++;
+            else
+                log(log_ctx, TOTP_LOG_ERR, rv,
+                    "totp_sweep_state_dir: remove failed for \"%s\"", fullpath);
+            continue;
+        }
+
+        /* TOTP_SWEEP_GRACEFUL: mtime guard. */
+        if (!(fi.valid & APR_FINFO_MTIME)) {
+            st.kept_young_total++;
+            log(log_ctx, TOTP_LOG_DEBUG, 0,
+                "totp_sweep_state_dir: no mtime for \"%s\" — keeping",
+                fullpath);
+            continue;
+        }
+        if (fi.mtime <= cutoff) {
+            rv = apr_file_remove(fullpath, pool);
+            if (rv == APR_SUCCESS)
+                st.reaped_total++;
+            else
+                log(log_ctx, TOTP_LOG_ERR, rv,
+                    "totp_sweep_state_dir: remove failed for \"%s\"", fullpath);
+        } else {
+            st.kept_young_total++;
+            st.warned_total++;
+            log(log_ctx, TOTP_LOG_WARNING, 0,
+                "totp_sweep_state_dir: keeping recent tmp \"%s\" "
+                "(<%ds on graceful restart)", fullpath,
+                TOTP_SWEEP_GRACE_SECONDS);
+        }
+    }
+    apr_dir_close(d);
+    return st;
 }

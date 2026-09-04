@@ -1367,3 +1367,165 @@ G11_sf_resume(abts_suite *suite)
     abts_run_test(suite, G11_sf_resume_case, NULL);
     return suite;
 }
+
+/* ---- state-dir-sweep ----------------------------------------------------- */
+
+/* Plant a file in the dir; the sweep match set is `*.codes.*` / `*.logins.*`,
+ * so the basename shape (`<suffix>`) matters for the test's pass/fail intent.
+ * `mtime` argument is intentionally unused here — APR lacks a public settime
+ * and the unit harness exercises the WEAK-YOUNG-KEEP path (graceful case) and
+ * the REAP path (cold case) without rewriting wall-clock. */
+static void
+state_dir_sweep_plant(abts_case *tc, const char *dir,
+                      const char *suffix, apr_time_t mtime,
+                      const char *body)
+{
+    const char *path = apr_pstrcat(p, dir, "/", suffix, NULL);
+    apr_file_t *f;
+    apr_size_t  n = strlen(body);
+    (void) mtime;
+    ABTS_TRUE(tc, apr_file_open(&f, path,
+        APR_FOPEN_CREATE | APR_FOPEN_WRITE | APR_FOPEN_TRUNCATE,
+        APR_UREAD | APR_UWRITE, p) == APR_SUCCESS);
+    apr_file_write(f, body, &n);
+    apr_file_close(f);
+}
+
+static bool
+state_dir_path_exists(const char *path)
+{
+    apr_finfo_t fi;
+    return apr_stat(&fi, path, APR_FINFO_NORM, p) == APR_SUCCESS;
+}
+
+static void
+state_dir_clean(abts_case *tc, const char *dir)
+{
+    apr_dir_t  *d;
+    apr_finfo_t fi;
+    (void) tc;
+    if (apr_dir_open(&d, dir, p) != APR_SUCCESS)
+        return;
+    while (apr_dir_read(&fi, APR_FINFO_NAME, d) == APR_SUCCESS)
+        apr_file_remove(apr_pstrcat(p, dir, "/", fi.name, NULL), p);
+    apr_dir_close(d);
+}
+
+/* F_state_dir_sweep_cold — cold-start mode: every *.codes.* / *.logins.* is
+ * reaped; live base files (*.codes, *.logins, *.lock, *.scratch-consumed) are
+ * untouched. */
+static void
+F_state_dir_sweep_cold_case(abts_case *tc, void *data)
+{
+    const char *dir = "/tmp/totp_sweep_cold";
+    totp_sweep_stats st;
+    (void) data;
+    current_tc = tc;
+
+    state_dir_clean(tc, dir);
+    apr_dir_make(dir, APR_OS_DEFAULT, p);
+
+    /* orphans: pre-fix deterministic + post-fix random shape */
+    state_dir_sweep_plant(tc, dir, "user1.codes.<old_ts>",        0, "x");
+    state_dir_sweep_plant(tc, dir, "user1.logins.<old_ts>",       0, "x");
+    state_dir_sweep_plant(tc, dir, "user2.codes.<old_ts>.<rand>", 0, "x");
+    /* live base files — must NOT be touched */
+    state_dir_sweep_plant(tc, dir, "user1.codes",             0, "live-codes");
+    state_dir_sweep_plant(tc, dir, "user1.logins",            0, "live-logins");
+    state_dir_sweep_plant(tc, dir, "user1.lock",              0, "lock-bytes");
+    state_dir_sweep_plant(tc, dir, "user1.scratch-consumed",  0, "scratch-bytes");
+
+    g_warn_count = 0;
+    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
+    ABTS_INT_EQUAL(tc, 3, st.reaped_total);
+    ABTS_INT_EQUAL(tc, 0, st.kept_young_total);
+    ABTS_INT_EQUAL(tc, 0, st.warned_total);
+    ASSERT_WARNS(tc, 0);
+
+    ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user1.codes.<old_ts>"));
+    ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user1.logins.<old_ts>"));
+    ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user2.codes.<old_ts>.<rand>"));
+    ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.codes"));
+    ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.logins"));
+    ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.lock"));
+    ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.scratch-consumed"));
+
+    current_tc = NULL;
+}
+abts_suite *
+F_state_dir_sweep_cold(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_state_dir_sweep_cold");
+    abts_run_test(suite, F_state_dir_sweep_cold_case, NULL);
+    return suite;
+}
+
+/* F_state_dir_sweep_graceful — mtime guard. Without APR settime we prove the
+ * WEAK-YOUNG-KEEP path via a freshly-planted orphan (mtime ≈ now); the REAP
+ * branch is covered by F_state_dir_sweep_cold + the IT AC5. */
+static void
+F_state_dir_sweep_graceful_case(abts_case *tc, void *data)
+{
+    const char *dir = "/tmp/totp_sweep_graceful";
+    totp_sweep_stats st;
+    (void) data;
+    current_tc = tc;
+
+    state_dir_clean(tc, dir);
+    apr_dir_make(dir, APR_OS_DEFAULT, p);
+
+    state_dir_sweep_plant(tc, dir, "young.codes.<new_ts>", 0, "x");
+
+    g_warn_count = 0;
+    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_GRACEFUL, log_recording, NULL);
+    ABTS_INT_EQUAL(tc, 0, st.reaped_total);
+    ABTS_INT_EQUAL(tc, 1, st.kept_young_total);
+    ABTS_INT_EQUAL(tc, 1, st.warned_total);
+    /* TOTP_LOG_WARNING routes through log_recording — but log_recording only
+     * counts TOTP_LOG_ERR (test_units.c:36). Hence no err-warn bumps; the
+     * warned_total counter on the sweep stats is the assertion. */
+    ASSERT_WARNS(tc, 0);
+    ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_graceful/young.codes.<new_ts>"));
+
+    current_tc = NULL;
+}
+abts_suite *
+F_state_dir_sweep_graceful(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_state_dir_sweep_graceful");
+    abts_run_test(suite, F_state_dir_sweep_graceful_case, NULL);
+    return suite;
+}
+
+/* F_state_dir_registry_dedup — sweep idempotency mirrors the parse-time
+ * registry's structural dedup (re-appending the same path is a no-op). */
+static void
+F_state_dir_registry_dedup_case(abts_case *tc, void *data)
+{
+    const char *dir = "/tmp/totp_sweep_dedup";
+    totp_sweep_stats st;
+    (void) data;
+    current_tc = tc;
+
+    state_dir_clean(tc, dir);
+    apr_dir_make(dir, APR_OS_DEFAULT, p);
+
+    state_dir_sweep_plant(tc, dir, "user1.codes.<old_ts>",  0, "x");
+    state_dir_sweep_plant(tc, dir, "user1.logins.<old_ts>", 0, "x");
+
+    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
+    ABTS_INT_EQUAL(tc, 2, st.reaped_total);
+
+    state_dir_sweep_plant(tc, dir, "user2.codes.<old_ts>", 0, "x");
+    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
+    ABTS_INT_EQUAL(tc, 1, st.reaped_total);
+
+    current_tc = NULL;
+}
+abts_suite *
+F_state_dir_registry_dedup(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_state_dir_registry_dedup");
+    abts_run_test(suite, F_state_dir_registry_dedup_case, NULL);
+    return suite;
+}

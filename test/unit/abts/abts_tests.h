@@ -56,6 +56,9 @@ abts_suite *F7_disallow_reuse_on(abts_suite *suite);
 abts_suite *F7_disallow_reuse_off(abts_suite *suite);
 abts_suite *F_tmp_collision_random_names(abts_suite *suite);
 abts_suite *F_lock_acquire_fail_closed(abts_suite *suite);
+abts_suite *F_state_dir_sweep_cold(abts_suite *suite);
+abts_suite *F_state_dir_sweep_graceful(abts_suite *suite);
+abts_suite *F_state_dir_registry_dedup(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -92,7 +95,10 @@ const struct testlist {
     {G11_second_factor},
     {G11_sf_field_routing},
     {G11_sf_gate},
-    {G11_sf_resume}
+    {G11_sf_resume},
+    {F_state_dir_sweep_cold},
+    {F_state_dir_sweep_graceful},
+    {F_state_dir_registry_dedup}
 };
 
 #endif /* APR_TEST_INCLUDES */

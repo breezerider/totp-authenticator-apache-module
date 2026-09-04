@@ -50,8 +50,9 @@ typedef void (*totp_log_fn)(void *log_ctx, int level, apr_status_t status,
 
 /* Log levels, mirroring httpd's APLOG_ERR / APLOG_DEBUG numeric values so the
  * module's Apache log wrapper forwards them unchanged. */
-#define TOTP_LOG_ERR    3
-#define TOTP_LOG_DEBUG  7
+#define TOTP_LOG_ERR     3
+#define TOTP_LOG_WARNING 4
+#define TOTP_LOG_DEBUG   7
 
 /* fd-based lock seam (D1/R1). The caller opens the per-user `.lock`
  * file, passes its fd as `lock_fd`; lock_fn applies the lock, unlock_fn
@@ -181,7 +182,28 @@ const char     *totp_form_kv(const totp_form_pair *pairs, int n, const char *nam
 /* Insert-filter self-gate predicate (C5/C6). true only when all three hold:
  * second factor set AND POST AND form-urlencoded. */
 bool            totp_sf_should_install(bool second_factor_set, bool is_post,
-                                       bool form_encoded);
+                                        bool form_encoded);
 #define TOTP_HAS_SF_FIX
+
+/* state-dir-sweep (state-dir-sweep). Pure APR dir walk + mtime + remove. */
+typedef enum {
+    TOTP_SWEEP_COLD     = 0,
+    TOTP_SWEEP_GRACEFUL = 1
+} totp_sweep_mode;
+
+/* 30s = TOTP step window (RFC 6238 / window_size default). The graceful-restart
+ * mtime threshold — bounds the "young orphan a live old child may still rename"
+ * race window. Pinned as a literal (not derived from a config knob). */
+#define TOTP_SWEEP_GRACE_SECONDS 30
+
+typedef struct {
+    int reaped_total;
+    int kept_young_total;
+    int warned_total;
+} totp_sweep_stats;
+
+totp_sweep_stats totp_sweep_state_dir(apr_pool_t *pool, const char *dir,
+                                      totp_sweep_mode mode,
+                                      totp_log_fn log, void *log_ctx);
 
 #endif /* TOTP_CORE_H */
