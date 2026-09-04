@@ -22,4 +22,4 @@ test/integration/logs/
 test/integration/scripts/it-run.sock
 
 # Debian packaging harness build artifacts
-test/docker-deb/*.deb
+test/packaging/*.deb
