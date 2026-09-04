@@ -19,8 +19,8 @@ RUN dpkg-buildpackage -b -us -uc
 
 COPY test/docker-deb/verify-deb.sh /usr/local/bin/verify-deb.sh
 
-RUN chmod +x /usr/local/bin/verify-deb.sh && verify-deb.sh /libapache2-mod-authn-totp_1.0.0_*.deb
-RUN dpkg -i /libapache2-mod-authn-totp_1.0.0_*.deb
+RUN chmod +x /usr/local/bin/verify-deb.sh && verify-deb.sh /libapache2-mod-authn-totp_1.1.0_*.deb
+RUN dpkg -i /libapache2-mod-authn-totp_1.1.0_*.deb
 
 COPY test/docker-deb/deploy-totp-debian.sh /usr/local/bin/deploy-totp-debian.sh
 RUN chmod +x /usr/local/bin/deploy-totp-debian.sh && deploy-totp-debian.sh

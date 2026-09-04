@@ -162,7 +162,7 @@ Run these on the Debian 12 host (as root or via `sudo`):
 ```bash
 # 1. Install the package (module DSO + load wiring). The postinst auto-enables
 #    authn_totp on a fresh install; a2enmod below is idempotent either way.
-sudo apt install ./libapache2-mod-authn-totp_1.0.0_*.deb
+sudo apt install ./libapache2-mod-authn-totp_1.1.0_*.deb
 
 # 2. Enable the modules the site config needs. Module loading is owned by
 #    a2enmod (which symlinks mods-enabled -> mods-available); the site config

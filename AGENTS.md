@@ -131,7 +131,7 @@ or when the run is sub-second (it isn't — httpd startup alone is ~5s).
 
 The `debian/` tree is gated by `scripts/check-deb-packaging.sh` (run from the
 repo root). It proves the CMake-side package criteria: `project()` declares
-`VERSION 1.0.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` option defaults ON and
+`VERSION 1.1.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` option defaults ON and
 gates the `integration` CTest registration, and a configure with the option
 OFF (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`, exactly what `debian/rules`
 passes) builds the DSO + unit suite and runs the registered (unit-only)
