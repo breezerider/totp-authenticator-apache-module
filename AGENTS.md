@@ -33,7 +33,7 @@ Produces `build/mod_authn_totp.so` (`PREFIX ""` — unversioned). Install:
 sudo cmake --build build --target install-module
 ```
 
-`scripts/check-A-standalone.sh` builds `test/static_A_totp_smoke.c`
+`scripts/check-A-standalone.sh` builds `test/unit/static_A_totp_smoke.c`
 against `totp_core.c` with APR ONLY (no httpd), proving the pure core has
 no Apache dependency even at link time. Run it when touching `totp_core.c`.
 
@@ -49,7 +49,7 @@ ctest --test-dir build -R '^unit$' --output-on-failure
 ```
 
 `run_units` wraps `test_units` (ABTS suites) and compares actual failures
-against a compile-time expected-fail list in `test/run_units.c:21`
+against a compile-time expected-fail list in `test/unit/run_units.c:21`
 (`expected_fail[]`). Exit codes (read `run_units.c` before editing):
 
 - 0 = actual failures ⊆ expected (known reds OK)
@@ -64,27 +64,27 @@ in the same change** or exit 2 fails the gate.
 ```
 ctest --test-dir build -R '^integration$' --output-on-failure
 # or directly:
-perl t/TEST
+perl test/integration/TEST
 ```
 
-`t/TEST` (Apache::Test) boots an isolated Apache on port 18080 and runs
-`t/*.t`. Prereqs: `Apache::Test` (CPAN `Apache-Test`),
+`test/integration/TEST` (Apache::Test) boots an isolated Apache on port 18080 and runs
+`test/integration/*.t`. Prereqs: `Apache::Test` (CPAN `Apache-Test`),
 `Digest::HMAC_SHA1`, `httpd` in `PATH`, the DSO installed.
 
-`t/TEST` wipes `t/state/` on every run — consumed codes/logins reset so
+`test/integration/TEST` wipes `test/integration/state/` on every run — consumed codes/logins reset so
 prior runs don't poison this one. Don't persist state across runs.
 
-`t/*.t` use plain **Test::More** (not Apache::Test response modules).
+`test/integration/*.t` use plain **Test::More** (not Apache::Test response modules).
 Files starting `r0` are red-TODO style (`Test::More TODO { ... }`,
 exit 0 even when red); `t0*` are green-or-red.
 
-`t/00-cross-check.t` proves the Perl TOTP generator (`t/lib/TOTP.pm`)
+`test/integration/00-cross-check.t` proves the Perl TOTP generator (`test/integration/lib/TOTP.pm`)
 agrees with the C core on RFC 6238 KAT vectors. Standalone:
-`prove -I t/lib t/00-cross-check.t`.
+`prove -I test/integration/lib test/integration/00-cross-check.t`.
 
 ### Privileged-env IT runner
 
-`t/scripts/it-run.py` is a Unix-socket executor: privileged env (root or
+`test/integration/scripts/it-run.py` is a Unix-socket executor: privileged env (root or
 capable user) owns the socket, unprivileged agent drives integration-test
 commands through it. Used for tests that need root-owned `stateDir` or
 `httpd.conf` perms. Stdlib Python only. Don't run it from the agent
@@ -105,28 +105,28 @@ host-side `dpkg-buildpackage -b -us -uc`.
 
 ## Fixture conventions
 
-Fixture users live in `t/conf/<username>` (per-user token files). The
+Fixture users live in `test/integration/conf/<username>` (per-user token files). The
 shared secret is RFC 6238 reference key
 `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` (base32 of ASCII
-`"12345678901234567890"`), matched in `t/lib/TOTP.pm`. The per-user
+`"12345678901234567890"`), matched in `test/integration/lib/TOTP.pm`. The per-user
 files keyed by this secret: `testuser`, `user_reuse`, `user_noreuse`.
 
-`t/scripts/generate_totp.pl` prints the LIVE TOTP for a DIFFERENT
+`test/integration/scripts/generate_totp.pl` prints the LIVE TOTP for a DIFFERENT
 hardcoded secret (`TVANQ4XMI2TH4ISBFJXZMD67BU`) — test-only, the Docker
 sample uses it; do not use it to seed a real account.
 
-`test/docker/totp/users/testuser` carries a publicly-known secret; that
+`test/packaging/totp/users/testuser` carries a publicly-known secret; that
 is intentional for the sample. Do not "fix" by rotating — it's the
 documented test vector.
 
-`t/conf/extra.conf.in` Directory blocks SHARE `t/state/`. A code burnt
+`test/integration/conf/extra.conf.in` Directory blocks SHARE `test/integration/state/`. A code burnt
 for a user in `<Directory /protected/>` is burnt for the same user in
 `/protected/reuseoff/` too. Use dedicated usernames when isolation
 matters (pattern: `r05scratchreuse`, `t20alignusr`, `r04totpfresh`).
 
-`t/state/` is wiped by `t/TEST` but `t/conf/` fixtures persist. Adding
-a new fixture user requires editing `t/conf/extra.conf.in` AND creating
-a matching token file in `t/conf/`.
+`test/integration/state/` is wiped by `test/integration/TEST` but `test/integration/conf/` fixtures persist. Adding
+a new fixture user requires editing `test/integration/conf/extra.conf.in` AND creating
+a matching token file in `test/integration/conf/`.
 
 ## Source structure
 
@@ -136,10 +136,10 @@ a matching token file in `t/conf/`.
   callback policy (`cb_check_code` / `cb_verify_code` / `cb_rate_limit`
   / `cb_scratch_consumed`), file helper read-modify-rename, form
   helpers, sid generation, AND-walk, install gate predicate.
-  Unit-tested via `test/test_units.c` (ABTS). Anything touching `apr_*`
+  Unit-tested via `test/unit/test_units.c` (ABTS). Anything touching `apr_*`
   but not Apache request config goes here.
 - `totp_core.h` — public API + shared types.
-- `test/stubs.c` — stubs used by the unit harness (no Apache).
+- `test/unit/stubs.c` — stubs used by the unit harness (no Apache).
 
 ## Conventions that differ from defaults
 

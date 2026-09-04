@@ -1,13 +1,13 @@
-# TOTP.pm — RFC 6238 SHA1 code generator used by the t/TEST integration
+# TOTP.pm — RFC 6238 SHA1 code generator used by the test/integration/TEST integration
 # harness. Single amber source of codes for green + red-TODO modules;
 # cross-checked against the C generate_totp_code via G5 KAT vectors in
-# t/00-cross-check.t.
+# test/integration/00-cross-check.t.
 #
 # Deps: only Digest::HMAC_SHA1 (core-adjacent) + a tiny inline base32 decode.
 # No CPAN-only dep. Secret is the RFC 6238 reference key unless overridden.
 #
 # The C reference key is the ASCII octets "12345678901234567890", base32 =
-# GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ (matches t/conf/testuser, user_reuse,
+# GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ (matches test/integration/conf/testuser, user_reuse,
 # user_noreuse). TOTP::code(secret, T) takes the step counter T (not a UNIX
 # clock timestamp), matching generate_totp_code().
 package TOTP;

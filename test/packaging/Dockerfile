@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY --exclude=test/docker-deb/ --exclude=t/ . /src
+COPY --exclude=test/docker-deb/ --exclude=test/integration/ . /src
 
 # Binary build only (-b), unsigned (-us -uc). No ORIG tarball (3.0 native).
 # .deb emitted in the parent of /src -> "/". dh_auto_test runs the unit-only

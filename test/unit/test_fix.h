@@ -1,5 +1,5 @@
 /* Test-owned fix-seam helpers shared by test_units.c and stubs.c.
- * Each is implemented in test/stubs.c behind `#if !defined(TOTP_HAS_Fn_FIX)`;
+ * Each is implemented in test/unit/stubs.c behind `#if !defined(TOTP_HAS_Fn_FIX)`;
  * the corresponding audit-fix feature defines TOTP_HAS_Fn_FIX, removing the
  * stub and keeping the suite honest. prototype declarations are stable so the
  * tests (test_units.c) never change when a fix lands. */

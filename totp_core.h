@@ -85,7 +85,7 @@ bool            cb_scratch_consumed(const void *new_entry, const void *old_entry
 bool            token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t expires_sec);
 
 /* Guards the same seam across the module DSO and the unit binary. Defined here
- * (the root totp_core consumed by both CMake targets), it removes test/stubs.c
+ * (the root totp_core consumed by both CMake targets), it removes test/unit/stubs.c
  * F2 stub so the F2 unit suite exercises this real implementation. */
 #define TOTP_HAS_F2_FIX
 
@@ -96,7 +96,7 @@ int  ct_memcmp(const void *a, const void *b, size_t len);
 #define TOTP_HAS_F8_FIX
 
 /* F5 (secret & log hygiene): full redaction helpers. Defined here so the F5
- * stub in test/stubs.c drops out and the F5 unit suite exercises the real
+ * stub in test/unit/stubs.c drops out and the F5 unit suite exercises the real
  * implementations. */
 #define TOTP_HAS_F5_FIX
 
@@ -106,7 +106,7 @@ const char     *totp_redact_code(apr_pool_t *pool, unsigned int code);
 const char     *totp_redact_token(apr_pool_t *pool, const char *token);
 
 /* F6 (session cookie content hardening): opaque server-side session handle.
- * Defined here so the F6 stub in test/stubs.c drops out and the F6 unit suite
+ * Defined here so the F6 stub in test/unit/stubs.c drops out and the F6 unit suite
  * exercises the real implementations. */
 #define TOTP_HAS_F6_FIX
 

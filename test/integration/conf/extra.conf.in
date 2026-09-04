@@ -2,7 +2,7 @@ Listen 18080
 
 # TOTP authentication module (CMake-built DSO). PREFIX "" gives the unversioned
 # .so; LoadModule resolves relative to ServerRoot, so use the absolute path.
-LoadModule authn_totp_module @serverroot@/../build/mod_authn_totp.so
+LoadModule authn_totp_module @serverroot@/../../build/mod_authn_totp.so
 
 # Session-cookie support modules (for T05/T06 cookie tests).
 LoadModule session_module /usr/lib64/apache2-prefork/mod_session.so
@@ -123,7 +123,7 @@ TOTPAuthSessionCache shmcb
 # Fail-closed Directory for R06 (H1): TOTPAuthDisallowReuse off + no rate limit
 # mirror /protected/reuseoffscratch/ so a valid code under a chmod-0000 .lock is
 # denied by the lock-open failure, not by reuse/rate-limit politics. Dedicated
-# `r06lockfail` fixture user so the chmod does not disturb any shared t/state/.
+# `r06lockfail` fixture user so the chmod does not disturb any shared test/integration/state/.
 <Directory "@serverroot@/htdocs/protected/lockfail">
     AuthType Basic
     AuthName "TOTP test-lockfail area"
@@ -144,7 +144,7 @@ TOTPAuthSessionCache shmcb
 # tmp-collision-fix IT (t22reuseoffconcur): dedicated user +
 # `/protected/reuseoffconcur/` Directory with `TOTPAuthDisallowReuse off`
 # so a same-code burst under the lock produces 50x200 (not the
-# disallow-reuse 1x200/49x401 split). Shared `t/state/` per AGENTS.md
+# disallow-reuse 1x200/49x401 split). Shared `test/integration/state/` per AGENTS.md
 # rule; the dedicated username + Directory keep the per-user scratch /
 # codes / lock files isolated from every other test's traffic. The
 # random tmp-name fix means EEXIST is no longer surfaced as a spurious

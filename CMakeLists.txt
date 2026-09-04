@@ -30,16 +30,16 @@ target_compile_definitions(mod_authn_totp PRIVATE LINUX _REENTRANT _GNU_SOURCE)
 target_link_libraries(mod_authn_totp PRIVATE ${APACHE_CORE_LINK} ${APR_LINK_LIBS})
 
 # Unit harness: ABTS main (test_units -> units) + run_units wrapper in SAME dir.
-add_executable(test_units test/test_units.c test/abts/abts.c test/stubs.c)
+add_executable(test_units test/unit/test_units.c test/unit/abts/abts.c test/unit/stubs.c)
 set_target_properties(test_units PROPERTIES OUTPUT_NAME units)
 target_sources(test_units PRIVATE $<TARGET_OBJECTS:totp_core>)
 target_include_directories(test_units PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test/abts ${APR_INCLUDE_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test/unit/abts ${APR_INCLUDE_DIR})
 target_compile_definitions(test_units PRIVATE
     ${APR_DEFINITIONS} LINUX _REENTRANT _GNU_SOURCE)
 target_link_libraries(test_units PRIVATE ${APR_LINK_LIBS} ${APRUTIL_LINK_LIBS})
 
-add_executable(run_units test/run_units.c)
+add_executable(run_units test/unit/run_units.c)
 target_link_libraries(run_units PRIVATE ${APR_LINK_LIBS})
 set_target_properties(test_units run_units PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
@@ -52,7 +52,7 @@ add_custom_target(install-module
         $<TARGET_FILE:mod_authn_totp> ${APACHE_MODULE_DIR}/mod_authn_totp.so
     DEPENDS mod_authn_totp)
 
-# CTest: unit runs run_units; integration runs t/TEST (deploy/env-gated).
+# CTest: unit runs run_units; integration runs test/integration/TEST (deploy/env-gated).
 include(CTest)
 # Default ON (dev workflow runs BOTH suites); the Debian build passes
 # -DTOTP_ENABLE_INTEGRATION_TESTS=OFF so integration (live-httpd) is never
@@ -63,8 +63,8 @@ if(BUILD_TESTING)
   add_test(NAME unit COMMAND run_units)
   if(TOTP_ENABLE_INTEGRATION_TESTS)
     add_test(NAME integration
-        COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/t/TEST
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/t)
+        COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/integration/TEST
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/test/integration)
     set_tests_properties(integration PROPERTIES DEPENDS unit)
   endif()
 endif()

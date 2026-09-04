@@ -8,7 +8,7 @@ The Apache Software Foundation.
 This product includes software developed by
 The Apache Software Foundation (http://www.apache.org/).
 
-The test harness in test/abts/ (abts.c, abts.h, abts_tests.h, testutil.h,
+The test harness in test/unit/abts/ (abts.c, abts.h, abts_tests.h, testutil.h,
 LICENSE) is vendored from the Apache Portable Runtime (APR) 1.7.5 and is
 licensed under the Apache License, Version 2.0. The relevant portions were
 developed by The Apache Software Foundation.

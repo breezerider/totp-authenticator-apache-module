@@ -15,7 +15,7 @@ plan tests => 1;
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
 # Dedicated `t03fresh` fixture: the whole IT suite runs serially inside ONE
-# 30-second TOTP window sharing t/state/. Under server-wide TOTPAuthDisallowReuse
+# 30-second TOTP window sharing test/integration/state/. Under server-wide TOTPAuthDisallowReuse
 # On the replay record is per-user, so a user already consumed by an earlier
 # test in this window would be rejected as replay. `r04debugsecret.t` runs first
 # and uses `r04totpfresh`, so this "fresh code -> 2xx" acceptance needs its own
