@@ -10,22 +10,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY --exclude=test/docker-deb/ --exclude=test/integration/ . /src
+COPY --exclude=test/packaging/ --exclude=test/integration/ . /src
 
 # Binary build only (-b), unsigned (-us -uc). No ORIG tarball (3.0 native).
 # .deb emitted in the parent of /src -> "/". dh_auto_test runs the unit-only
 # ctest (integration OFF via rules) and FAILS the build on unit failure.
 RUN dpkg-buildpackage -b -us -uc
 
-COPY test/docker-deb/verify-deb.sh /usr/local/bin/verify-deb.sh
+COPY test/packaging/verify-deb.sh /usr/local/bin/verify-deb.sh
 
 RUN chmod +x /usr/local/bin/verify-deb.sh && verify-deb.sh /libapache2-mod-authn-totp_1.1.0_*.deb
 RUN dpkg -i /libapache2-mod-authn-totp_1.1.0_*.deb
 
-COPY test/docker-deb/deploy-totp-debian.sh /usr/local/bin/deploy-totp-debian.sh
+COPY test/packaging/deploy-totp-debian.sh /usr/local/bin/deploy-totp-debian.sh
 RUN chmod +x /usr/local/bin/deploy-totp-debian.sh && deploy-totp-debian.sh
 
-COPY test/docker-deb/start-apache /usr/local/bin/start-apache
+COPY test/packaging/start-apache /usr/local/bin/start-apache
 RUN chmod +x /usr/local/bin/start-apache
 
 EXPOSE 80

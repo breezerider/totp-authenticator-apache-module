@@ -136,7 +136,7 @@ gates the `integration` CTest registration, and a configure with the option
 OFF (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`, exactly what `debian/rules`
 passes) builds the DSO + unit suite and runs the registered (unit-only)
 tests with no live httpd required. The `.deb`-artifact proof lives in the
-Docker test harness (`test/docker-deb/`, see `docs/ristretto/manual-checks.md`
+Docker test harness (`test/packaging/`, see `docs/ristretto/manual-checks.md`
 §deb-packaging); the committed `debian/` files must stay valid for a plain
 host-side `dpkg-buildpackage -b -us -uc`.
 
