@@ -84,11 +84,48 @@ agrees with the C core on RFC 6238 KAT vectors. Standalone:
 
 ### Privileged-env IT runner
 
-`test/integration/scripts/it-run.py` is a Unix-socket executor: privileged env (root or
-capable user) owns the socket, unprivileged agent drives integration-test
-commands through it. Used for tests that need root-owned `stateDir` or
-`httpd.conf` perms. Stdlib Python only. Don't run it from the agent
-context — it belongs in the privileged shell.
+Integration tests run via the socket: `it-run.py` (server, owned by the
+privileged env) serves a Unix socket; `it-run-driver.py` (client, runs in
+the agent) connects and `RUN`s the preloaded command. Two hosts, one socket:
+
+- **Privileged env (root or capable user):** start `it-run.py` once and
+  leave it running — it serves `test/integration/scripts/it-run.sock`
+  (default gid 100, mode 0660). Without a running server, the driver has
+  nothing to talk to.
+- **Agent context:** invoke integration tests through `it-run-driver.py`
+  (e.g. `./test/integration/scripts/it-run-driver.py`), not `perl
+  test/integration/TEST` or `ctest -R ^integration$` directly — those need
+  httpd + root-owned `stateDir` and don't work here.
+
+Used for tests that need root-owned `stateDir` or `httpd.conf` perms.
+Stdlib Python only. The privilege split is the whole point: unprivileged
+agents drive; the privileged env owns the socket and the resource.
+
+**Always capture driver output to a file** — a full IT run takes
+~30s+ and emits 300+ KB of Apache::Test/Harness/Server output
+(startup warnings, per-test stdout/stderr, error_log excerpt,
+httpd dumps). Don't echo it back into the agent conversation.
+Redirect once, re-read with `grep`/`tail` as needed:
+
+```
+./test/integration/scripts/it-run-driver.py \
+    > test/integration/logs/last-driver.log 2>&1
+echo "exit=$?"
+# then parse:
+grep -E "Result:|Failed [0-9]+/[0-9]+ subtests|^integration/[a-z0-9]+\.t " \
+    test/integration/logs/last-driver.log
+grep -A2 "Failed tests:" test/integration/logs/last-driver.log
+```
+
+`test/integration/logs/` is also where Apache::Test writes its own
+`error_log` / `access_log` / `httpd.pid` — use those for per-test
+debugging (the driver log only carries the merged stdout/stderr of the
+preloaded command, not httpd's own log stream).
+
+Reruns are cheap — the socket keeps state, but `test/integration/TEST`
+wipes `test/integration/state/` on every invocation, so prior runs
+don't poison the next one. Skip the cache only when explicitly asked,
+or when the run is sub-second (it isn't — httpd startup alone is ~5s).
 
 ### Debian packaging — CMake gate proof
 

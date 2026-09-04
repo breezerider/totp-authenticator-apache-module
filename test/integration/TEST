@@ -5,25 +5,23 @@ use warnings;
 use File::Path qw(remove_tree);
 use File::Basename qw(dirname);
 use Cwd qw(abs_path);
+use lib;
 use Apache::Test;
 use Apache::TestRun;
 
 # Apache::Test's location-derived serverroot assumes cwd ends in a `t/`
 # directory (Apache/TestConfig.pm:216-217 fastcwd then pop_dir(_, 't')).
 # After the test-relocate move cwd is <repo>/test/integration — pop_dir's
-# last-segment-t strip doesn't match and the defaults for t_dir/serverroot/
-# t_conf/t_logs/t_state/documentroot resolve to non-existent paths under
-# <repo>/test/. Override every var explicitly so conf/, htdocs/, state/,
-# logs/ resolve relative to <repo>/test/integration.
+# last-segment-t strip doesn't match and the defaults for t_dir/serverroot
+# (test/integration/TEST:294-295 catfile top_dir, 't') resolve to
+# <repo>/test/t/, which no longer exists. Apache::TestRun->new(top_dir => ...)
+# does NOT propagate — these are TestConfig vars, set via %Apache::TestConfig::Argv
+# so Apache::TestConfig::new (`while each %Apache::TestConfig::Argv`) merges them
+# before deriving any t_* default.
 my $serverroot = abs_path(dirname(__FILE__));
 my $top_dir    = abs_path("$serverroot/../..");
 
-# Reset the runtime state dir so a previous integration run's consumed codes,
-# logins and scratch usage don't poison this run.
-remove_tree('state');
-mkdir 'state';
-
-Apache::TestRun->new(
+%Apache::TestConfig::Argv = (
     top_dir      => $top_dir,
     serverroot   => $serverroot,
     t_dir        => $serverroot,
@@ -31,4 +29,27 @@ Apache::TestRun->new(
     t_logs       => "$serverroot/logs",
     t_state      => "$serverroot/state",
     documentroot => "$serverroot/htdocs",
-)->run(@ARGV);
+);
+
+# Apache::TestRun::run chdirs to dirname(dirname($0)) — that's
+# <repo>/test when $0 is <repo>/test/integration/TEST — BEFORE spawning
+# the per-test child perl processes via Apache::TestHarness::run_t
+# (TestRun.pm:660). The child inherits cwd=<repo>/test/ and an @INC that
+# contains <repo>/test/integration/{blib/{lib,arch},Apache-Test} but NOT
+# <repo>/test/integration/conf/. From the child's cwd, `require
+# "conf/apache_test_config.pm"` searches <repo>/test/conf/ (cwd relative)
+# + @INC — neither matches the frozen config at
+# <repo>/test/integration/conf/apache_test_config.pm — and Apache::TestConfig
+# falls through to defaults: t_dir = catfile(top_dir, 't') = test/t (the
+# very path the test-relocate move deleted). The child's `$cfg->error_log`
+# resolves to <repo>/test/t/logs/error_log, which doesn't exist.
+# Add <repo>/test/integration/conf to @INC so the child can locate the
+# frozen config regardless of its inherited cwd.
+unshift @INC, $serverroot;
+
+# Reset the runtime state dir so a previous integration run's consumed codes,
+# logins and scratch usage don't poison this run.
+remove_tree('state');
+mkdir 'state';
+
+Apache::TestRun->new->run(@ARGV);
