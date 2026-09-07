@@ -15,5 +15,4 @@ t/htdocs/index.html
 t/logs/
 generate_totp.pl
 test_basic_auth.sh
-security-audit/
 skills-lock.json

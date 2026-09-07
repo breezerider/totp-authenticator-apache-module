@@ -33,10 +33,6 @@ Produces `build/mod_authn_totp.so` (`PREFIX ""` — unversioned). Install:
 sudo cmake --build build --target install-module
 ```
 
-`scripts/check-A-standalone.sh` builds `test/unit/static_A_totp_smoke.c`
-against `totp_core.c` with APR ONLY (no httpd), proving the pure core has
-no Apache dependency even at link time. Run it when touching `totp_core.c`.
-
 ## Tests
 
 Two-tier. Unit (no httpd) + integration (live httpd, env-gated).
@@ -129,7 +125,7 @@ or when the run is sub-second (it isn't — httpd startup alone is ~5s).
 
 ### Debian packaging — CMake gate proof
 
-The `debian/` tree is gated by `scripts/check-deb-packaging.sh` (run from the
+The `debian/` tree is gated by `test/packaging/check-deb-packaging.sh` (run from the
 repo root). It proves the CMake-side package criteria: `project()` declares
 `VERSION 1.1.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` option defaults ON and
 gates the `integration` CTest registration, and a configure with the option
