@@ -9,6 +9,7 @@
 #include "apr_time.h"
 #include "apr_pools.h"
 #include "apr_file_io.h"
+#include "totp_defaults.h"
 
 typedef struct {
     const char     *shared_key;
@@ -137,7 +138,7 @@ void apply_defaults(totp_user_config *cfg, const totp_defaults *d,
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
-                                        const char *user, const char *token_dir);
+                                        const char *user, const char *config_path);
 apr_status_t    check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log,
                                                 void *log_ctx, const char *filepath,
                                                 const void *entry, apr_size_t entry_size,
@@ -205,5 +206,47 @@ typedef struct {
 totp_sweep_stats totp_sweep_state_dir(apr_pool_t *pool, const char *dir,
                                       totp_sweep_mode mode,
                                       totp_log_fn log, void *log_ctx);
+
+/* ---- user-filename-mode: per-user on-disk basename ------------------------ */
+
+/* The on-disk basename is the raw username (`RAW`, 1.1.0 behaviour) or its
+ * RFC4648 base32 encoding (`BASE32`, APR_ENCODE_NOPADDING). */
+typedef enum {
+    TOTP_FILENAME_RAW    = 0,
+    TOTP_FILENAME_BASE32 = 1
+} totp_filename_mode;
+
+/* Mode-dependent username length caps, measured on raw input bytes. */
+#define TOTP_USERNAME_MAX_RAW    192
+#define TOTP_USERNAME_MAX_BASE32 128
+
+/* Per-user suffix constants (the single source of truth for on-disk names;
+ * the leading dot is part of the constant, the token suffix is ""). The token
+ * file carries no suffix; every state file carries its dotted one. */
+#define TOTP_SUFFIX_TOKEN            ""
+#define TOTP_SUFFIX_CODES            ".codes"
+#define TOTP_SUFFIX_LOCK             ".lock"
+#define TOTP_SUFFIX_LOGINS           ".logins"
+#define TOTP_SUFFIX_SCRATCH_CONSUMED ".scratch-consumed"
+
+/* Compile-time default token from the generated totp_defaults.h, mapped to the
+ * enum. */
+totp_filename_mode totp_filename_mode_from_token(const char *token);
+totp_filename_mode totp_default_filename_mode(void);
+
+/* Mode-dependent username gate: false for NULL/empty, mode whitelist, cap. */
+bool            is_valid_username_pure(const char *val, totp_filename_mode mode);
+
+/* Basename half: raw passthrough or base32-encoded username; NULL if invalid. */
+const char     *totp_user_filename(apr_pool_t *pool, const char *username,
+                                   totp_filename_mode mode,
+                                   totp_log_fn log, void *log_ctx);
+
+/* Full path `<dir>/<basename><suffix>`; NULL if invalid username or NULL
+ * dir/suffix. NULL is fail-closed at the caller. */
+const char     *totp_user_filepath(apr_pool_t *pool, const char *dir,
+                                   const char *suffix, const char *username,
+                                   totp_filename_mode mode,
+                                   totp_log_fn log, void *log_ctx);
 
 #endif /* TOTP_CORE_H */

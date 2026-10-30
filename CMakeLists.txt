@@ -12,10 +12,24 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 find_package(APR REQUIRED)
 find_package(APACHE REQUIRED)
 
+# user-filename-mode: the module's default per-user filename mode. Shared with
+# the provisioning script; unset/unconfigured builds default to `raw`
+# (byte-identical to 1.1.0). Anything else fails configure, naming the var.
+set(TOTP_FILENAME_MODE "raw" CACHE STRING "Default per-user filename mode: raw|base32")
+set_property(CACHE TOTP_FILENAME_MODE PROPERTY STRINGS raw base32)
+if(NOT TOTP_FILENAME_MODE STREQUAL "raw" AND NOT TOTP_FILENAME_MODE STREQUAL "base32")
+    message(FATAL_ERROR
+        "TOTP_FILENAME_MODE must be 'raw' or 'base32' (got '${TOTP_FILENAME_MODE}')")
+endif()
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/totp_defaults.h.in
+    ${CMAKE_BINARY_DIR}/totp_defaults.h
+    @ONLY)
+
 # Pure core compiled ONCE, linked into both the module DSO and the unit binary.
 add_library(totp_core OBJECT totp_core.c)
 target_include_directories(totp_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR} ${APR_INCLUDE_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_BINARY_DIR} ${APR_INCLUDE_DIR})
 target_compile_definitions(totp_core PUBLIC ${APR_DEFINITIONS})
 
 # Module DSO -> build/mod_authn_totp.so (PREFIX "" gives unversioned .so)
@@ -23,7 +37,7 @@ add_library(mod_authn_totp MODULE mod_authn_totp.c)
 set_target_properties(mod_authn_totp PROPERTIES PREFIX "")
 target_sources(mod_authn_totp PRIVATE $<TARGET_OBJECTS:totp_core>)
 target_include_directories(mod_authn_totp PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${APACHE_INCLUDE_DIR} ${APR_INCLUDE_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_BINARY_DIR} ${APACHE_INCLUDE_DIR} ${APR_INCLUDE_DIR})
 target_compile_definitions(mod_authn_totp PRIVATE
     ${APR_DEFINITIONS} ${APACHE_DEFINITIONS})
 target_compile_definitions(mod_authn_totp PRIVATE LINUX _REENTRANT _GNU_SOURCE)
@@ -34,7 +48,8 @@ add_executable(test_units test/unit/test_units.c test/unit/abts/abts.c test/unit
 set_target_properties(test_units PROPERTIES OUTPUT_NAME units)
 target_sources(test_units PRIVATE $<TARGET_OBJECTS:totp_core>)
 target_include_directories(test_units PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test/unit/abts ${APR_INCLUDE_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_BINARY_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/unit/abts ${APR_INCLUDE_DIR})
 target_compile_definitions(test_units PRIVATE
     ${APR_DEFINITIONS} LINUX _REENTRANT _GNU_SOURCE)
 target_link_libraries(test_units PRIVATE ${APR_LINK_LIBS} ${APRUTIL_LINK_LIBS})

@@ -16,17 +16,26 @@ use Test::More;
 use Apache::TestRequest;
 use File::Temp qw(tempdir);
 use File::Basename qw(dirname);
+use File::Spec;
+use Cwd qw(abs_path);
 use lib dirname(__FILE__) . '/lib';
 
-plan tests => 4;
+plan tests => 6;
 
 my $httpd = '/usr/sbin/httpd';
 if (! -x $httpd) {
     plan skip_all => "httpd not executable in this env ($httpd)";
 }
 
-my $root = $ENV{'APACHE_TEST_DIR'} // '<repo_root>/t';
-my $mod = $ENV{APXS_LIBEXECDIR} // "$root/../build/mod_authn_totp.so";
+# Resolve the DSO absolutely. `__FILE__` is relative under the Apache::Test
+# runner, and httpd prepends its own ServerRoot to a relative LoadModule path,
+# so a relative $mod never loads. Apache::Test::config()->{serverroot} is also
+# unset in this env, so derive from the real script directory: <this>/../..,
+# i.e. the repo root, then build/mod_authn_totp.so.
+my $here = dirname(abs_path(__FILE__));               # test/integration
+my $repo = File::Spec->rel2abs(File::Spec->catdir($here, '..', '..'));
+my $mod = $ENV{APXS_LIBEXECDIR}
+    // File::Spec->catfile($repo, 'build', 'mod_authn_totp.so');
 my $file  = '/usr/lib64/apache2-prefork/mod_authn_file.so';
 
 # Write a minimal config that loads authn_totp (+ optional named modules) and
@@ -76,6 +85,25 @@ subtest 'AC11: mod_session_crypto not loaded rejected' => sub {
         '<Location "/sf">    TOTPAuthSecondFactorAuth file    </Location>');
     ok($rc != 0 && $out =~ /mod_session_crypto/,
        "configtest rejects second factor without mod_session_crypto (rc=$rc: $out)");
+};
+
+subtest 'UFM1: TOTPAuthUserFilenameMode bogus rejected' => sub {
+    plan tests => 1;
+    my ($rc, $out) = configtest('', join("\n",
+        '<Location "/ufmbad">',
+        '    TOTPAuthUserFilenameMode bogus',
+        '</Location>'));
+    ok($rc != 0 && $out =~ /TOTPAuthUserFilenameMode: expected raw or base32/,
+       "configtest rejects a bogus filename mode (rc=$rc: $out)");
+};
+
+subtest 'UFM2: TOTPAuthUserFilenameMode RAW/Base32 accepted' => sub {
+    plan tests => 1;
+    my ($rc, $out) = configtest('', join("\n",
+        '<Location "/ufmok">',
+        '    TOTPAuthUserFilenameMode Base32',
+        '</Location>'));
+    is($rc, 0, "configtest accepts Base32 case-insensitively (rc=$rc: $out)");
 };
 
 # E1 — malformed user-config files must not crash the Apache child. Each of the

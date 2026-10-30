@@ -56,6 +56,90 @@ is_alnum_str(const char *val)
     return true;
 }
 
+/* user-filename-mode: base32-mode username alphabet is [A-Za-z0-9@._+-]. */
+static bool
+totp_user_char(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        || (c >= '0' && c <= '9')
+        || c == '@' || c == '.' || c == '_' || c == '+' || c == '-';
+}
+
+totp_filename_mode
+totp_filename_mode_from_token(const char *token)
+{
+    if (token != NULL && apr_strnatcasecmp(token, "base32") == 0)
+        return TOTP_FILENAME_BASE32;
+    return TOTP_FILENAME_RAW;
+}
+
+totp_filename_mode
+totp_default_filename_mode(void)
+{
+    return totp_filename_mode_from_token(TOTP_DEFAULT_FILENAME_MODE);
+}
+
+bool
+is_valid_username_pure(const char *val, totp_filename_mode mode)
+{
+    const char *tmp;
+    size_t      len;
+
+    if (val == NULL || *val == '\0')
+        return false;                       /* never the dir itself */
+    len = strlen(val);
+    if (mode == TOTP_FILENAME_RAW) {
+        if (len > TOTP_USERNAME_MAX_RAW)
+            return false;
+        return is_alnum_str(val);           /* unchanged raw set */
+    }
+    if (len > TOTP_USERNAME_MAX_BASE32)
+        return false;
+    if (val[0] == '.')                      /* whole-name "." / ".." and any
+                                             * leading dot */
+        return false;
+    for (tmp = val; *tmp; ++tmp) {
+        unsigned char c = (unsigned char) *tmp;
+        if (c >= 0x80)                      /* bytes >= 0x80 */
+            return false;
+        if (apr_isspace(c) || apr_iscntrl(c))
+            return false;                   /* whitespace / controls */
+        if (c == '/' || c == '\\' || c == '|')
+            return false;                   /* hard rejects */
+        if (!totp_user_char(c))
+            return false;
+    }
+    return true;
+}
+
+const char *
+totp_user_filename(apr_pool_t *pool, const char *username,
+                   totp_filename_mode mode, totp_log_fn log, void *log_ctx)
+{
+    (void) log; (void) log_ctx;
+    if (!is_valid_username_pure(username, mode))
+        return NULL;
+    if (mode == TOTP_FILENAME_RAW)
+        return apr_pstrdup(pool, username);
+    return apr_pencode_base32_binary(pool, (const unsigned char *) username,
+                                     (apr_ssize_t) strlen(username),
+                                     APR_ENCODE_NOPADDING, NULL);
+}
+
+const char *
+totp_user_filepath(apr_pool_t *pool, const char *dir, const char *suffix,
+                   const char *username, totp_filename_mode mode,
+                   totp_log_fn log, void *log_ctx)
+{
+    const char *base;
+    if (dir == NULL || suffix == NULL)
+        return NULL;
+    base = totp_user_filename(pool, username, mode, log, log_ctx);
+    if (base == NULL)
+        return NULL;
+    return apr_psprintf(pool, "%s/%s%s", dir, base, suffix);
+}
+
 apr_time_t
 to_totp_timestamp(apr_time_t ts)
 {
@@ -280,7 +364,7 @@ cb_scratch_consumed(const void *new_entry, const void *old_entry,
 
 totp_user_config *
 read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
-                      const char *user, const char *token_dir)
+                      const char *user, const char *config_path)
 {
     const char     *psep = " ";
     char           *config_filename;
@@ -291,7 +375,8 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     apr_file_t     *config_file;
     totp_user_config *user_config = NULL;
 
-    config_filename = apr_psprintf(pool, "%s/%s", token_dir, user);
+    (void) user;                    /* retained for the call sites' shape */
+    config_filename = (char *) config_path;
 
     status = apr_file_open(&config_file, config_filename,
                            APR_FOPEN_READ | APR_FOPEN_BUFFERED,

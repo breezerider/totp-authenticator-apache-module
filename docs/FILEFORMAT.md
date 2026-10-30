@@ -1,7 +1,10 @@
 # Google Authenticator user-file format
 
 This document describes the per-user configuration file that this module reads
-(`TOTPAuthTokenDir/<user>`). It is derived from the upstream format
+(`TOTPAuthTokenDir/<user>`, or under `base32` filename mode
+`TOTPAuthTokenDir/<base32(username)>`). The file's *contents* are unchanged; only
+its name changes with `TOTPAuthUserFilenameMode`. It is derived from the upstream
+format
 documented by
 [google/google-authenticator-libpam](https://github.com/google/google-authenticator-libpam/blob/master/FILEFORMAT)
 (used here under the Apache License, Version 2.0). This module uses a TOTP

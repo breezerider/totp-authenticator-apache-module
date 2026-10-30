@@ -136,6 +136,7 @@ typedef struct {
     char           *second_factor_otp_field;      /* default "otp" */
     apr_size_t      mfa_form_size;               /* default 8192 */
     bool            second_factor_set;
+    totp_filename_mode user_filename_mode;       /* default TOTP_DEFAULT_FILENAME_MODE */
 } totp_auth_config_rec;
 
 static void    *
@@ -155,6 +156,7 @@ create_authn_totp_config(apr_pool_t *p, char *d)
     conf->second_factor_otp_field       = "otp";
     conf->mfa_form_size            = 8192;
     conf->second_factor_set        = false;
+    conf->user_filename_mode       = totp_default_filename_mode();
 
     return conf;
 }
@@ -262,6 +264,22 @@ set_totp_auth_form_size(cmd_parms *cmd, void *offset, const char *value)
     return NULL;
 }
 
+/* user-filename-mode: `raw` (1.1.0 names) or `base32` (RFC4648 basename).
+ * Case-insensitive, matching set_totp_auth_config_disallow_reuse. */
+static const char *
+set_totp_user_filename_mode(cmd_parms *cmd, void *offset, const char *value)
+{
+    totp_filename_mode *mode =
+        (totp_filename_mode *) ((char *) offset + (long) cmd->info);
+    if (apr_strnatcasecmp(value, "raw") == 0)
+        *mode = TOTP_FILENAME_RAW;
+    else if (apr_strnatcasecmp(value, "base32") == 0)
+        *mode = TOTP_FILENAME_BASE32;
+    else
+        return "TOTPAuthUserFilenameMode: expected raw or base32";
+    return NULL;
+}
+
 static const command_rec authn_totp_cmds[] = {
     AP_INIT_TAKE1("TOTPAuthTokenDir", set_totp_auth_config_path,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, tokenDir),
@@ -283,6 +301,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_count),
                   OR_AUTHCFG,
                   "TOTP default per-user rate limit '<count> <seconds>' (0 0 disables)"),
+    AP_INIT_TAKE1("TOTPAuthUserFilenameMode", set_totp_user_filename_mode,
+                  (void *) APR_OFFSETOF(totp_auth_config_rec, user_filename_mode),
+                  OR_AUTHCFG,
+                  "Per-user filename mode: raw (default) or base32"),
     AP_INIT_TAKE1("TOTPAuthSessionCache", ap_set_string_slot,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, session_cache_provider),
                   RSRC_CONF,
@@ -319,9 +341,18 @@ module AP_MODULE_DECLARE_DATA authn_totp_module;
   * \note Thin wrapper: pure logic lives in read_user_config_pure (totp_core).
  **/
 static totp_user_config *
-read_user_config(request_rec *r, const char *user, const char *token_dir)
+read_user_config(request_rec *r, const char *user, const char *token_dir,
+                 totp_filename_mode mode)
 {
-    return read_user_config_pure(r->pool, totp_log_apache, r, user, token_dir);
+    const char *config_path =
+        totp_user_filepath(r->pool, token_dir, TOTP_SUFFIX_TOKEN, user, mode,
+                           totp_log_apache, r);
+    if (config_path == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "read_user_config: invalid user name for filename mode");
+        return NULL;
+    }
+    return read_user_config_pure(r->pool, totp_log_apache, r, user, config_path);
 }
 
 /**
@@ -342,7 +373,7 @@ get_user_config(request_rec *r, const char *user)
         return NULL;
     }
 
-    return read_user_config(r, user, conf->tokenDir);
+    return read_user_config(r, user, conf->tokenDir, conf->user_filename_mode);
 }
 
 /* fd-based lock impls (D1): open/close of the per-user `.lock` file lives in
@@ -569,7 +600,8 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
 {
     totp_auth_config_rec *conf =
         ap_get_module_config(r->per_dir_config, &authn_totp_module);
-    char           *code_filepath;
+    const char     *code_filepath;
+    const char     *lock_filepath;
     totp_login_rec  login_data;
     apr_status_t    status;
     totp_file_helper_cb_data cb_data;
@@ -582,12 +614,26 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
+    code_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_CODES,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (code_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "mark_code_invalid: invalid user name for filename mode");
+        return false;
+    }
+    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (lock_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "mark_code_invalid: invalid user name for filename mode");
+        return false;
+    }
 
     /* per-user exclusive lock: separate `.lock` fd, outliving the target's
      * mmap cleanup; on open failure deny (fail-closed). */
-    status = apr_file_open(&lock_fd,
-                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+    status = apr_file_open(&lock_fd, lock_filepath,
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
                            APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
                            r->pool);
@@ -641,7 +687,8 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
 {
     totp_auth_config_rec *conf =
         ap_get_module_config(r->per_dir_config, &authn_totp_module);
-    char           *code_filepath;
+    const char     *code_filepath;
+    const char     *lock_filepath;
     totp_login_rec  login_data;
     apr_status_t    status;
     totp_file_helper_cb_data cb_data;
@@ -654,12 +701,26 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    code_filepath = apr_psprintf(r->pool, "%s/%s.codes", conf->stateDir, user);
+    code_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_CODES,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (code_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "verify_totp_code: invalid user name for filename mode");
+        return false;
+    }
+    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (lock_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "verify_totp_code: invalid user name for filename mode");
+        return false;
+    }
 
     /* per-user exclusive lock (create-on-first-use, never deleted); on open
      * failure deny (fail-closed). */
-    status = apr_file_open(&lock_fd,
-                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+    status = apr_file_open(&lock_fd, lock_filepath,
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
                            APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
                            r->pool);
@@ -713,7 +774,8 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     totp_auth_config_rec *conf =
         ap_get_module_config(r->per_dir_config, &authn_totp_module);
     apr_status_t    status;
-    char           *login_filepath;
+    const char     *login_filepath;
+    const char     *lock_filepath;
     totp_file_helper_cb_data cb_data;
     apr_file_t     *lock_fd = NULL;
 
@@ -728,12 +790,26 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    login_filepath = apr_psprintf(r->pool, "%s/%s.logins", conf->stateDir, user);
+    login_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOGINS,
+                                        user, conf->user_filename_mode,
+                                        totp_log_apache, r);
+    if (login_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "check_rate_limit: invalid user name for filename mode");
+        return false;
+    }
+    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (lock_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "check_rate_limit: invalid user name for filename mode");
+        return false;
+    }
 
     /* per-user exclusive lock (create-on-first-use); on open failure deny
      * (fail-closed). */
-    status = apr_file_open(&lock_fd,
-                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+    status = apr_file_open(&lock_fd, lock_filepath,
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
                            APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
                            r->pool);
@@ -775,7 +851,8 @@ static bool
 run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
                totp_user_config *totp_config, unsigned int code, int *res)
 {
-    char                    *consumed_path;
+    const char              *consumed_path;
+    const char              *lock_filepath;
     totp_scratch_entry       e;
     totp_file_helper_cb_data cb;
     apr_file_t              *lock_fd = NULL;
@@ -787,11 +864,25 @@ run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
         return false;   /* no state dir: cannot verify or persist -> fail-closed */
     }
 
-    consumed_path = apr_psprintf(r->pool, "%s/%s.scratch-consumed",
-                                 conf->stateDir, user);
+    consumed_path = totp_user_filepath(r->pool, conf->stateDir,
+                                       TOTP_SUFFIX_SCRATCH_CONSUMED, user,
+                                       conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (consumed_path == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "scratch consumption: invalid user name for filename mode");
+        return false;
+    }
+    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
+                                       user, conf->user_filename_mode,
+                                       totp_log_apache, r);
+    if (lock_filepath == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "scratch consumption: invalid user name for filename mode");
+        return false;
+    }
 
-    status = apr_file_open(&lock_fd,
-                           apr_psprintf(r->pool, "%s/%s.lock", conf->stateDir, user),
+    status = apr_file_open(&lock_fd, lock_filepath,
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
                            APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
                            r->pool);
@@ -1109,9 +1200,9 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                   APR_TIME_T_FMT, timestamp, totp_timestamp);
 
     /* validate user name */
-    if (!is_alnum_str(user)) {
+    if (!is_valid_username_pure(user, conf->user_filename_mode)) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "user name contains non-alphanumeric characters");
+                      "user name is not valid for TOTPAuthUserFilenameMode");
         return AUTH_USER_NOT_FOUND;
     }
 
@@ -1280,9 +1371,9 @@ authn_totp_check_authn(request_rec *r)
         if (parse_authn_token(r, sent_token, &sent_timestamp, &sent_hash)) {
 
             /* validate username */
-            if (!is_alnum_str(sent_user)) {
+            if (!is_valid_username_pure(sent_user, conf->user_filename_mode)) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                              "authn_totp_check_authn: username contains non-alphanumeric characters");
+                              "authn_totp_check_authn: username is not valid for TOTPAuthUserFilenameMode");
                 return DECLINED;
             }
 

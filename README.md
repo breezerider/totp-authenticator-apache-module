@@ -57,9 +57,11 @@ ctest --test-dir build -R '^unit$' --output-on-failure
 ```
 
 The `unit` test runs `run_units`, which reproduces the module's guarantee:
-green G1..G9 suites pass and a predeclared expected-fail subset (F1..F7, the
-not-yet-fixed audit findings) is allowed to fail — exit 0 only if nothing
-outside that set fails.
+every registered suite passes, and a compile-time expected-fail list
+(`test/unit/run_units.c`) may name known-red suites — exit 0 only if nothing
+outside that set fails, exit 2 if a listed suite has started passing (the list
+is stale and must shrink). The list is currently empty, so every suite must be
+green.
 
 ### Session persistence (server-side socache)
 
@@ -126,6 +128,13 @@ TOTPAuthStateDir "/path/to/state" # must readable and writable to user running A
 TOTPAuthExpires 360 # optional, default 3600
 TOTPAuthDisallowReuse on # optional, default on; off lets per-user DISALLOW_REUSE take effect
 TOTPAuthRateLimitDefault 5 300 # optional, default 5 300; '0 0' disables the server floor
+# Per-user on-disk filename mode. `raw` (default) files the token as
+# <tokenDir>/<user> and state as <stateDir>/<user>.*; `base32` files them as
+# the RFC4648 base32 of the username (standard alphabet, no padding), which
+# lets email / path-hostile usernames authenticate. REMOTE_USER and all log
+# lines keep the raw username. Does NOT inherit into nested sections (no dir
+# merger): repeat it wherever it applies.
+TOTPAuthUserFilenameMode base32 # optional, default raw
 
 </Directory>
 
@@ -253,6 +262,49 @@ upgrade:
   any config still uses `TOTPExpires`. Rename the directive in existing configs.
   The new name follows the `TOTPAuth*` prefix used by the other directives.
 
+### TOTPAuthUserFilenameMode and per-user filenames
+
+`TOTPAuthUserFilenameMode` defaults to `raw`: the per-user file is
+`<tokenDir>/<user>` and the state files are `<stateDir>/<user>.codes`,
+`.logins`, `.lock`, `.scratch-consumed` — the same naming as the previous
+release. The accepted username set is unchanged too (`[A-Za-z0-9]` via the
+existing `is_alnum_str`), with one addition: usernames are now capped at
+**192 bytes** in `raw` mode. A longer alnum username that authenticated
+before this release is now rejected; such names are far beyond any real
+account (and beyond the OS filename limit once a state suffix is appended).
+
+Setting `TOTPAuthUserFilenameMode base32` changes **every** per-user file on
+disk to the RFC4648 base32 encoding of the username (standard alphabet, no
+padding). Example: `alice@example.org` is stored as
+`MFWGSY3FIBSXQYLNOBWGKLTPOJTQ`. `REMOTE_USER` and all log lines still carry the
+raw username; only the filename is encoded. This lets email (or other
+path-hostile) usernames authenticate and is safe on case-insensitive or shared
+filesystems (base32 is bijective and has no case pairs). In `base32` mode the
+raw username is capped at **128 bytes** (which encodes to 205 characters,
+leaving room for the state-file suffixes under the 255-byte filename limit);
+this is below the RFC 5321 maximum email length of 254 bytes, so the very
+longest legal addresses cannot be used in this mode.
+
+Switching an existing deployment between `raw` and `base32` requires an
+**operator-run rename** of every per-user token file and every per-user state
+file to the new basename. The module ships no migration helper. When the mode
+and the on-disk names disagree, authentication fails closed and the error log
+shows:
+
+```
+read_user_config: could not open user configuration file "<path>"
+```
+
+where `<path>` is the basename the module now expects — use it to rename the
+files. Note: an existing `<user>.scratch-consumed` under the old name is not
+renamed automatically, so a previously consumed scratch code becomes usable
+once more after the switch; accept that one-time reset or re-provision scratch
+codes.
+
+`TOTPAuthUserFilenameMode` does **not** inherit into nested sections (the module
+has no directory merger): repeat it in every `<Directory>`/`<Location>` where it
+applies.
+
 ## Troubleshooting
 
 If you get an `HTTP_INTERNAL_SERVER_ERROR` at startup with a log line naming
@@ -267,6 +319,12 @@ now redacts them, so no credential value appears in the log.
 One very important thing is to make sure you have proper time synchronization. Use of a service such as NTP is highly recommended. Using a larger window of concurrently valid codes can help compensate for slop in time sync. A backward wall-clock step may expire a fresh cookie early; that is a safe failure — the client re-authenticates.
 
 If users suddenly get 401s with an error log line `could not open lock file`, check `chmod`/`chown`/`df` on `TOTPAuthStateDir` (full disk, SELinux, a container overlay filesystem). Since this release the module fails closed when the per-user `<stateDir>/<user>.lock` cannot be opened: authentication is denied instead of proceeding without locking.
+
+If users get 401s with `could not open user configuration file`, the on-disk
+per-user basenames do not match `TOTPAuthUserFilenameMode`. Under `base32` the
+file must be named the base32 encoding of the username; under `raw` it must be
+the username verbatim. Rename the token and state files (see the migration
+section above) — the log line carries the exact path expected.
 
 On module load the module sweeps each configured `TOTPAuthStateDir` for crash-orphaned `<user>.codes.*` / `<user>.logins.*` scratch files. **Cold start** (no children running): every match is reaped unconditionally — no mtime guard, no warning. **Graceful restart** (`apachectl graceful`): only files with mtime older than the TOTP step window (30 s) are reaped; younger files are warned + left, because an old child may still be in the middle of renaming them. The match set is strict: only `*.codes.*` / `*.logins.*` — the live `<user>.codes`, `<user>.logins`, `<user>.lock`, and `<user>.scratch-consumed` files are never touched. State directories declared only in `.htaccess` are not swept (the registry is built at config-parse time, not per request); server / vhost / directory config is swept. A 401 with an error log line `could not create temporary file` distinguishes an orphan / full-disk failure from a credential mismatch.
 

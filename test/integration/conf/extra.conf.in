@@ -8,6 +8,14 @@ LoadModule authn_totp_module @serverroot@/../../build/mod_authn_totp.so
 LoadModule session_module /usr/lib64/apache2-prefork/mod_session.so
 LoadModule session_cookie_module /usr/lib64/apache2-prefork/mod_session_cookie.so
 
+# user-filename-mode (t23): CGI prints REMOTE_USER, proving the raw identity
+# survives while the on-disk basename is base32. Guarded so a future
+# Apache::Test default loader cannot double-load the module (which is a
+# hard config error).
+<IfModule !cgi_module>
+LoadModule cgi_module /usr/lib64/apache2-prefork/mod_cgi.so
+</IfModule>
+
 # totp-second-factor MFA modules (t16/t17): form login + second-factor provider
 # + encrypted session cookie. Loaded unconditionally; harmless when the
 # TOTPAuthSecondFactorAuth directive below is absent elsewhere.
@@ -325,3 +333,26 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
     SessionMaxAge 360
 </Location>
+
+# user-filename-mode (t23): base32 mode on a dedicated Directory. Token file is
+# looked up as <tokenDir>/<base32(username)>; REMOTE_USER stays the raw email
+# (proved by whoami.cgi). Scoped to this Directory only — the other
+# <Directory>/<Location> blocks are untouched, so the raw suite is byte-identical.
+<Directory "@serverroot@/htdocs/protected/filename">
+    AuthType Basic
+    AuthName "TOTP filename-mode test area"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthUserFilenameMode base32
+
+    Require valid-user
+
+    Options +ExecCGI
+    SetHandler cgi-script
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>

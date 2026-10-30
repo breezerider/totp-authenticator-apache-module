@@ -35,6 +35,7 @@ abts_suite *G11_second_factor(abts_suite *suite);
 abts_suite *G11_sf_field_routing(abts_suite *suite);
 abts_suite *G11_sf_gate(abts_suite *suite);
 abts_suite *G11_sf_resume(abts_suite *suite);
+abts_suite *G12_user_filename_mode(abts_suite *suite);
 
 /* Red suites: desired behavior against stubs (expected to fail). */
 abts_suite *F1_lock_taken(abts_suite *suite);
@@ -98,7 +99,8 @@ const struct testlist {
     {G11_sf_resume},
     {F_state_dir_sweep_cold},
     {F_state_dir_sweep_graceful},
-    {F_state_dir_registry_dedup}
+    {F_state_dir_registry_dedup},
+    {G12_user_filename_mode}
 };
 
 #endif /* APR_TEST_INCLUDES */
