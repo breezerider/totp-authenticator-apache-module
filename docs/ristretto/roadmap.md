@@ -1,5 +1,5 @@
 # Ristretto Roadmap
-<!-- ristretto-format: 0.16 -->
+<!-- ristretto-format: 0.20 -->
 
 | Flight | Feature | Title | Tier | Status | Plan | Updated |
 |--------|---------|-------|------|--------|------|---------|
@@ -27,3 +27,5 @@
 | — | window-size-doc | FILEFORMAT.md derivation + WINDOW_SIZE deviation (derived-not-vendored header + in-place one-sided 2n+1/default-0 rewrite + trailing deviations section) | normal | done · 371f53b · docs/FILEFORMAT.md,NOTICE,README.md,debian/copyright · doc-only; unit gate green; WINDOW_SIZE body 2n+1/default-0; Deviations section at end | plans/archived/window-size-doc.md | 2026-09-03 |
 | brew-test-maintenance | test-relocate | Relocate test tree (t/ → test/integration/, test/ unit → test/unit/, test/docker/ → test/packaging/) + update stale references | normal | needs-human · efbc94a · .gitignore,.ristretto.json,AGENTS.md,CMakeLists.txt,NOTICE,README.md,debian/copyright,docs/ristretto/manual-checks.md,scripts/check-A-standalone.sh,totp_core.h,test/{integration,unit,packaging}/ · 6/7 AC green (AC1 unit, AC3 check-A-standalone, AC4 check-deb-packaging, AC5 debian/copyright, AC6 .ristretto.json, AC7 stale-path grep partial); pending human: AC2 silent-skip guard → live httpd via `./test/integration/scripts/it-run.py 'ctest --test-dir build -R "^integration$" --output-on-failure'` (non-zero .t count in test/integration/TEST output proves the suite actually ran) | plans/archived/test-relocate.md | 2026-09-04 |
 | brew-test-maintenance | state-dir-sweep | Load-time sweep of crash-orphaned tmp files in stateDir (cold=reap all; graceful=reap >30s + warn younger) | normal | needs-human · 32a22c6 · README.md,mod_authn_totp.c,test/unit/{test_units.c,abts/abts_tests.h},totp_core.{c,h},docs/ristretto/manual-checks.md · pending human: AC4/5/6 IT (kill -9 + restart + auth 200 / young-keep + old-reap graceful / t03+t04+t05 regression) via privileged it-run, plus AC7 README prose grep check | plans/archived/state-dir-sweep.md | 2026-09-04 |
+| email-usernames | user-filename-mode | Module: `TOTPAuthUserFilenameMode raw\|base32` | normal | planned · — · — | plans/user-filename-mode.md | 2026-10-05 |
+| email-usernames | user-provision-script | Provisioning script + distro-injected build defaults | normal | planned · — · — | plans/user-provision-script.md | 2026-10-05 |
