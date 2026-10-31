@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # deploy-totp-debian.sh — provision a Debian 12 mod_authn_totp sample site.
 #
-# Self-contained: every file it produces (site config, login form, per-user
-# token file, htpasswd, the TOTP secret generator) is embedded below. Based on
-# docs/examples/debian/.
+# Self-contained: every file it produces (site config, login form) is embedded
+# below; the per-user token file and htpasswd entry are delegated to the
+# installed provision-totp-user. Based on docs/examples/debian/.
 #
 # Provisions:
 #   0. required Debian 12 packages
@@ -24,6 +24,21 @@ set -euo pipefail
 SITE_NAME="${1:-${SITE_NAME:-example}}"
 USERNAME="${2:-${USERNAME:-alice}}"
 
+# Filename mode for both the token file and the site config: they must agree,
+# so the value comes from this one variable. The provisioner's basename and
+# the module's lookup both derive from it.
+FILENAME_MODE="${FILENAME_MODE:-raw}"
+case "$FILENAME_MODE" in
+    raw|base32) ;;
+    *) echo "error: FILENAME_MODE must be raw or base32 (got '$FILENAME_MODE')" >&2; exit 1 ;;
+esac
+
+PROVISION_TOTP_USER="${PROVISION_TOTP_USER:-/usr/libexec/provision-totp-user}"
+if [ ! -x "$PROVISION_TOTP_USER" ]; then
+    echo "error: $PROVISION_TOTP_USER not executable (is the package installed?)" >&2
+    exit 1
+fi
+
 # --- paths (mirror docs/examples/debian) -------------------------------
 DATA_DIR="/var/lib/totp"                 # parent of users/ + state/
 USERS_DIR="$DATA_DIR/users"
@@ -33,13 +48,11 @@ SITE_ROOT="/var/www/${SITE_NAME}"
 LOGIN_HTML="login.html"
 PROTECTED_HTML="protected.html"
 HTPASSWD="$USERS_DIR/htpasswd"
-TOKEN_FILE="$USERS_DIR/$USERNAME"
 
 # --- common random-string generator (Perl, stdlib only) -----------------
 # gen_random <alphabet> <length> — prints a random string of <length> chars
 # drawn from <alphabet> (a literal string of allowed chars). Used for the
-# session passphrase, the second-factor password, and (with the base32
-# alphabet) the TOTP shared secret.
+# session passphrase and the second-factor password.
 gen_random() {
     local alphabet="$1" length="$2"
     perl -e '
@@ -53,7 +66,6 @@ gen_random() {
 
 # alphabets
 ALNUM='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-BASE32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
 # --- 0. provision required Debian 12 packages --------------------------
 apt-get update
@@ -70,18 +82,29 @@ mkdir -p "$USERS_DIR" "$STATE_DIR" "/var/www/$SITE_NAME"
 # random session passphrase, regenerated on every run (Perl)
 SESSION_PASSPHRASE="$(gen_random "$ALNUM" 32)"
 
-# --- 2. provision a user ------------------------------------------------
-# random TOTP shared secret (base32, RFC 4648). 32 base32 chars = 160 bits =
-# 20 bytes exactly (no padding bits), so any 32-char string decodes cleanly.
-TOTP_SECRET="$(gen_random "$BASE32" 32)"
+# --- 2. provision a user via the installed CLI --------------------------
+# Delegates the secret, the token file (named for the configured filename
+# mode), the htpasswd entry and their ownership to provision-totp-user, so
+# the package's own tool is what the harness exercises.
 # random second-factor password
 USER_PASSWORD="$(gen_random "$ALNUM" 16)"
 
-# per-user token file (module FILEFORMAT: base32 secret, options, scratch)
-printf '%s\n" RATE_LIMIT 5 300\n" WINDOW_SIZE 1\n' "$TOTP_SECRET" > "$TOKEN_FILE"
-
-# second-factor password file (mod_authn_file)
-htpasswd -bc "$HTPASSWD" "$USERNAME" "$USER_PASSWORD"
+PROVISION_REPORT="$(
+    "$PROVISION_TOTP_USER" \
+        --data-dir "$DATA_DIR" \
+        --username "$USERNAME" \
+        --filename-mode "$FILENAME_MODE" \
+        --password "$USER_PASSWORD" --htpasswd \
+        --scratch 2 \
+        --issuer "mod_authn_totp" \
+        --force
+)"
+TOKEN_FILE="$(printf '%s\n' "$PROVISION_REPORT" \
+    | sed -n 's/^  token file    : \([^ ]*\).*/\1/p')"
+if [ -z "$TOKEN_FILE" ] || [ ! -f "$TOKEN_FILE" ]; then
+    echo "error: provision-totp-user did not report a token file" >&2
+    exit 1
+fi
 
 # --- write the site config (mirrors docs/examples/debian/conf/example.conf)
 cat > "$SITE_CONF" <<EOF
@@ -126,6 +149,9 @@ TOTPAuthSessionCache shmcb
         TOTPAuthExpires 360
         TOTPAuthDisallowReuse on
         TOTPAuthRateLimitDefault 5 300
+        # Must match the mode provision-totp-user filed the token under, or
+        # every lookup misses and the user is refused.
+        TOTPAuthUserFilenameMode ${FILENAME_MODE}
 
         Require valid-user
 
@@ -186,11 +212,9 @@ echo "  login form  : $LOGIN_HTML"
 echo "  token file  : $TOKEN_FILE"
 echo "  htpasswd    : $HTPASSWD"
 echo "  state dir   : $STATE_DIR"
+echo "  filename    : $FILENAME_MODE"
 echo
-echo "  username            : $USERNAME"
-echo "  TOTP secret (base32): $TOTP_SECRET"
-echo "  second-factor pw    : $USER_PASSWORD"
-echo "  session passphrase  : $SESSION_PASSPHRASE"
+printf '%s\n' "$PROVISION_REPORT"
 echo
 echo "Provision the TOTP secret into the user's authenticator app, then log in"
 echo "at http://${SITE_NAME}.test/protected with username + password + OTP code."

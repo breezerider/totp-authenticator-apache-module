@@ -12,6 +12,11 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 find_package(APR REQUIRED)
 find_package(APACHE REQUIRED)
 
+# user-provision-script: distro-derived defaults (TOTP_DISTRO_FAMILY and the
+# Apache user/group/data-dir/issuer/htpasswd-name cache vars).
+# Reuses TOTP_FILENAME_MODE below; never declares it.
+include(TotpDistroDefaults)
+
 # user-filename-mode: the module's default per-user filename mode. Shared with
 # the provisioning script; unset/unconfigured builds default to `raw`
 # (byte-identical to 1.1.0). Anything else fails configure, naming the var.
@@ -25,6 +30,17 @@ configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/totp_defaults.h.in
     ${CMAKE_BINARY_DIR}/totp_defaults.h
     @ONLY)
+
+# user-provision-script: the provisioning CLI, its distro-derived defaults
+# injected at configure time. Same TOTP_FILENAME_MODE as the module default
+# (declared above) -> the two cannot drift.
+include(GNUInstallDirs)
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/provision-totp-user.pl.in
+    ${CMAKE_BINARY_DIR}/provision-totp-user
+    @ONLY)
+install(PROGRAMS ${CMAKE_BINARY_DIR}/provision-totp-user
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
 
 # Pure core compiled ONCE, linked into both the module DSO and the unit binary.
 add_library(totp_core OBJECT totp_core.c)

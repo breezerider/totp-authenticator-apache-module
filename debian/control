@@ -15,6 +15,7 @@ Architecture: any
 Section: httpd
 Depends: ${shlibs:Depends},
          ${misc:Depends}
+Recommends: apache2-utils
 Description: Apache2 module for two-factor authentication using TOTP codes
  TOTP Authenticator Apache Module provides TOTP (Google Authenticator
  compatible) authentication for Apache2, with optional AND-combined

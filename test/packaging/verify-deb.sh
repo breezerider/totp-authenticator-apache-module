@@ -42,4 +42,12 @@ grep -q 'apache2_invoke enmod authn_totp' /tmp/ctrl/postinst
 grep -q '\[ -z "\$2" \]' /tmp/ctrl/postinst
 grep -q 'apache2_invoke dismod authn_totp' /tmp/ctrl/prerm
 
+# user-provision-script: the provisioning CLI ships, executable, and is pinned
+# to the Debian family by debian/rules' -DTOTP_DISTRO_FAMILY=debian.
+find_file "/tmp/data/usr/libexec/provision-totp-user"
+test -x "/tmp/data/usr/libexec/provision-totp-user" \
+    || { echo "/tmp/data/usr/libexec/provision-totp-user is not executable"; exit 1; }
+grep -q "DISTRO_FAMILY_CFG *=> *'debian'" /tmp/data/usr/libexec/provision-totp-user \
+    || { echo "DISTRO_FAMILY_CFG is not pinned to debian"; exit 1; }
+
 echo "verify-deb: OK"

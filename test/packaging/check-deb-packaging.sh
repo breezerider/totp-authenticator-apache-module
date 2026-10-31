@@ -24,4 +24,24 @@ ctest --test-dir build -N | grep -q 'Test #[0-9]*: integration' \
   && { echo "FAIL: integration still registered with OFF"; exit 1; }
 ctest --test-dir build --output-on-failure
 
+# user-provision-script (AC auto, host-side): the generated script exists in
+# the build tree with the injected Debian defaults and is real Perl.
+test -x build/provision-totp-user || { echo "FAIL: no executable build/provision-totp-user"; exit 1; }
+grep -q "use constant DISTRO_FAMILY_CFG" build/provision-totp-user \
+  || { echo "FAIL: no injected DISTRO_FAMILY_CFG"; exit 1; }
+# the default configure above pins nothing, so auto-detect ran; the packaged
+# build pins `debian` via debian/rules. Both must yield a known family.
+grep -qE "DISTRO_FAMILY_CFG[[:space:]]*=>[[:space:]]*'(debian|rhel|suse|fallback)'" build/provision-totp-user \
+  || { echo "FAIL: DISTRO_FAMILY_CFG is not a known family"; exit 1; }
+grep -qE "FILENAME_MODE_CFG[[:space:]]*=>[[:space:]]*'(raw|base32)'" build/provision-totp-user \
+  || { echo "FAIL: FILENAME_MODE_CFG is not raw|base32"; exit 1; }
+grep -q 'usr/libexec/provision-totp-user' debian/libapache2-mod-authn-totp.install \
+  || { echo "FAIL: provision-totp-user not in the .install manifest"; exit 1; }
+perl -c build/provision-totp-user >/dev/null 2>&1 \
+  || { echo "FAIL: generated script does not pass perl -c"; exit 1; }
+
+# the script's own behaviour suite (U5) — the tool the package ships
+perl test/packaging/t/provision.t \
+  || { echo "FAIL: test/packaging/t/provision.t"; exit 1; }
+
 echo "check-deb-packaging: OK"
