@@ -51,5 +51,11 @@ unshift @INC, $serverroot;
 # logins and scratch usage don't poison this run.
 remove_tree('state');
 mkdir 'state';
+# Re-create the tracked marker: remove_tree deletes the directory wholesale, so
+# without this the committed test/integration/state/.gitkeep disappears on every
+# run and shows up as a spurious deletion in `git status`.
+if (open my $gk, '>', 'state/.gitkeep') {
+    close $gk;
+}
 
 Apache::TestRun->new->run(@ARGV);

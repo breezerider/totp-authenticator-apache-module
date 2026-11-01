@@ -70,7 +70,8 @@ system("chmod 0666 $lock") == 0
 # EACCES. The lock-open at <stateDir>/<user>.lock still works because
 # the file pre-exists and has world rw. Tmp-create at
 # <stateDir>/<user>.codes.<randomhex> fails with EACCES — log line
-# `could not create temporary file` at totp_core.c:519.
+# `could not create temporary file` from check_n_update_file_helper_pure
+# (totp_core.c; referenced by symbol so line drift can't rot this note).
 chmod 0555, $state
     or die "r07 setup: chmod 0555 $state failed: $!";
 

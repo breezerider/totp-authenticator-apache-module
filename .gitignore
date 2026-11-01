@@ -5,9 +5,6 @@
 *.slo
 build/
 Testing/
-test/unit/state/
-test/unit/units
-test/unit/run_units
 test/integration/state/
 .ristretto/
 # Apache::Test generated runtime artifacts
