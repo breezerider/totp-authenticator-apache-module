@@ -1497,29 +1497,43 @@ F_state_dir_sweep_graceful(abts_suite *suite)
     return suite;
 }
 
-/* F_state_dir_registry_dedup — sweep idempotency mirrors the parse-time
- * registry's structural dedup (re-appending the same path is a no-op). */
+/* F_state_dir_registry_dedup — drives the REAL parse-time registry: dedup,
+ * key retention, and the pool-lifetime contract that made the old module
+ * static a use-after-free (apr_pool_clear must drop it). */
 static void
 F_state_dir_registry_dedup_case(abts_case *tc, void *data)
 {
-    const char *dir = "/tmp/totp_sweep_dedup";
-    totp_sweep_stats st;
+    apr_pool_t *fresh;
+    apr_hash_t *h;
     (void) data;
     current_tc = tc;
 
-    state_dir_clean(tc, dir);
-    apr_dir_make(dir, APR_OS_DEFAULT, p);
+    apr_pool_create(&fresh, p);
 
-    state_dir_sweep_plant(tc, dir, "user1.codes.<old_ts>",  0, "x");
-    state_dir_sweep_plant(tc, dir, "user1.logins.<old_ts>", 0, "x");
+    ABTS_PTR_EQUAL(tc, NULL, totp_state_dir_registry_get(fresh));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_state_dir_registry_add(fresh, "/srv/totp/state"));
+    h = totp_state_dir_registry_get(fresh);
+    ABTS_PTR_NOTNULL(tc, h);
+    ABTS_INT_EQUAL(tc, 1, (int) apr_hash_count(h));
 
-    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
-    ABTS_INT_EQUAL(tc, 2, st.reaped_total);
+    /* same path re-added -> dedup, still 1 */
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_state_dir_registry_add(fresh, "/srv/totp/state"));
+    ABTS_INT_EQUAL(tc, 1,
+        (int) apr_hash_count(totp_state_dir_registry_get(fresh)));
 
-    state_dir_sweep_plant(tc, dir, "user2.codes.<old_ts>", 0, "x");
-    st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
-    ABTS_INT_EQUAL(tc, 1, st.reaped_total);
+    /* distinct path -> 2 */
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_state_dir_registry_add(fresh, "/srv/totp/other"));
+    ABTS_INT_EQUAL(tc, 2,
+        (int) apr_hash_count(totp_state_dir_registry_get(fresh)));
 
+    /* pool clear drops the registry: the stale-static failure mode is gone */
+    apr_pool_clear(fresh);
+    ABTS_PTR_EQUAL(tc, NULL, totp_state_dir_registry_get(fresh));
+
+    apr_pool_destroy(fresh);
     current_tc = NULL;
 }
 abts_suite *
@@ -1527,6 +1541,24 @@ F_state_dir_registry_dedup(abts_suite *suite)
 {
     suite = abts_add_suite(suite, "F_state_dir_registry_dedup");
     abts_run_test(suite, F_state_dir_registry_dedup_case, NULL);
+    return suite;
+}
+
+/* F_sweep_is_cold — config-generation discriminator feeding the sweep mode. */
+static void
+F_sweep_is_cold_case(abts_case *tc, void *data)
+{
+    (void) data;
+    ABTS_TRUE(tc,  totp_sweep_is_cold(0));   /* cold: preflight pass */
+    ABTS_TRUE(tc,  totp_sweep_is_cold(1));   /* cold: first real parse */
+    ABTS_TRUE(tc, !totp_sweep_is_cold(2));   /* 1st graceful */
+    ABTS_TRUE(tc, !totp_sweep_is_cold(3));   /* 2nd graceful */
+}
+abts_suite *
+F_sweep_is_cold(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F_sweep_is_cold");
+    abts_run_test(suite, F_sweep_is_cold_case, NULL);
     return suite;
 }
 

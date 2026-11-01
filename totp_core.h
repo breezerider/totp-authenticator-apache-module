@@ -9,6 +9,7 @@
 #include "apr_time.h"
 #include "apr_pools.h"
 #include "apr_file_io.h"
+#include "apr_hash.h"
 #include "totp_defaults.h"
 
 typedef struct {
@@ -192,10 +193,11 @@ typedef enum {
     TOTP_SWEEP_GRACEFUL = 1
 } totp_sweep_mode;
 
-/* 30s = TOTP step window (RFC 6238 / window_size default). The graceful-restart
- * mtime threshold — bounds the "young orphan a live old child may still rename"
- * race window. Pinned as a literal (not derived from a config knob). */
-#define TOTP_SWEEP_GRACE_SECONDS 30
+/* One TOTP step: 30s (RFC 6238 / window_size default). The graceful-restart
+ * mtime threshold is exactly one step — bounds the "young orphan a live old
+ * child may still rename" race window. Aliased so the two cannot drift. */
+#define TOTP_STEP_SECONDS        30
+#define TOTP_SWEEP_GRACE_SECONDS TOTP_STEP_SECONDS
 
 typedef struct {
     int reaped_total;
@@ -206,6 +208,18 @@ typedef struct {
 totp_sweep_stats totp_sweep_state_dir(apr_pool_t *pool, const char *dir,
                                       totp_sweep_mode mode,
                                       totp_log_fn log, void *log_ctx);
+
+/* state-dir-sweep: registry is pool userdata on the caller's pool (httpd
+ * pconf), so apr_pool_clear() drops it with the pool. Keys are copied into
+ * that pool; add() dedups on the full path. */
+#define TOTP_STATE_DIR_REGISTRY_KEY "totp_state_dir_registry"
+
+apr_status_t totp_state_dir_registry_add(apr_pool_t *pool, const char *path);
+apr_hash_t  *totp_state_dir_registry_get(apr_pool_t *pool);
+
+/* Cold-start predicate: no previous-generation children exist when the config
+ * generation is <= 1 (0 = preflight, 1 = first real parse of a new process). */
+bool totp_sweep_is_cold(int config_generation);
 
 /* ---- user-filename-mode: per-user on-disk basename ------------------------ */
 

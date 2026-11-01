@@ -136,8 +136,8 @@ totp_user_filepath(apr_pool_t *pool, const char *dir, const char *suffix,
 apr_time_t
 to_totp_timestamp(apr_time_t ts)
 {
-    /* count number of 30-second intervals */
-    return apr_time_sec(ts) / 30;
+    /* count number of TOTP step intervals */
+    return apr_time_sec(ts) / TOTP_STEP_SECONDS;
 }
 
 void
@@ -563,7 +563,7 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
     apr_time_t      entry_time;
     const char     *file_data;
     unsigned char   rand_bytes[8];   /* tmp-name uniqueness: 8 random bytes */
-    char            rand_hex[17];    /* 16 lowercase hex chars + NUL */
+    const char     *rand_hex;        /* 16 lowercase hex chars */
 
     /* tmp-name uniqueness (Decision-2 / tmp-collision-fix): 8 random bytes
      * -> 16 lowercase hex chars. NOT timestamp-based: concurrent requests
@@ -578,10 +578,14 @@ check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx
             "totp_update_file_helper: could not generate random bytes for tmp name");
         return status;
     }
-    apr_snprintf(rand_hex, sizeof(rand_hex),
-                 "%02x%02x%02x%02x%02x%02x%02x%02x",
-                 rand_bytes[0], rand_bytes[1], rand_bytes[2], rand_bytes[3],
-                 rand_bytes[4], rand_bytes[5], rand_bytes[6], rand_bytes[7]);
+    rand_hex = apr_pencode_base16_binary(pool, rand_bytes,
+                                         sizeof(rand_bytes),
+                                         APR_ENCODE_LOWER, NULL);
+    if (rand_hex == NULL) {
+        log(log_ctx, TOTP_LOG_ERR, APR_ENOMEM,
+            "totp_update_file_helper: could not hex-encode tmp name");
+        return APR_ENOMEM;
+    }
     tmp_filepath = apr_psprintf(pool, "%s.%s", filepath, rand_hex);
 
     status = apr_file_open(&tmp_file, tmp_filepath,
@@ -988,4 +992,54 @@ totp_sweep_state_dir(apr_pool_t *pool, const char *dir, totp_sweep_mode mode,
     }
     apr_dir_close(d);
     return st;
+}
+
+/* state-dir-sweep: parse-time registry, stored as pool userdata on the
+ * caller's pool (httpd `pconf`) so apr_pool_clear() drops it with the pool.
+ * A module static allocated from `cmd->pool` would dangle across the
+ * pconf reset that precedes every config re-read (and, under .htaccess,
+ * would be per-request `r->pool` memory) — use-after-free either way. */
+apr_status_t
+totp_state_dir_registry_add(apr_pool_t *pool, const char *path)
+{
+    apr_hash_t  *h = NULL;
+    apr_status_t rv;
+
+    if (pool == NULL || path == NULL)
+        return APR_EINVAL;
+
+    apr_pool_userdata_get((void **) &h, TOTP_STATE_DIR_REGISTRY_KEY, pool);
+    if (h == NULL) {
+        h = apr_hash_make(pool);
+        if (h == NULL)
+            return APR_ENOMEM;
+        /* copying variant, NOT setn: the key is a DSO string literal that a
+         * module reload could invalidate. */
+        rv = apr_pool_userdata_set(h, TOTP_STATE_DIR_REGISTRY_KEY, NULL, pool);
+        if (rv != APR_SUCCESS)
+            return rv;
+    }
+    if (apr_hash_get(h, path, APR_HASH_KEY_STRING) == NULL)
+        apr_hash_set(h, apr_pstrdup(pool, path), APR_HASH_KEY_STRING,
+                     (void *) "1");
+    return APR_SUCCESS;
+}
+
+apr_hash_t *
+totp_state_dir_registry_get(apr_pool_t *pool)
+{
+    apr_hash_t *h = NULL;
+    if (pool == NULL)
+        return NULL;
+    apr_pool_userdata_get((void **) &h, TOTP_STATE_DIR_REGISTRY_KEY, pool);
+    return h;
+}
+
+/* Cold start: no previous-generation children can exist. 0 = preflight pass,
+ * 1 = first real parse of a new process; graceful re-reads config in the same
+ * parent, so its generation is >= 2. */
+bool
+totp_sweep_is_cold(int config_generation)
+{
+    return config_generation <= 1;
 }
