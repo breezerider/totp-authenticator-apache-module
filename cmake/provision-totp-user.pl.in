@@ -181,9 +181,21 @@ sub gen_scratch {
 }
 
 sub gen_password {
+    my $len = 16;
     my @alpha = ('a' .. 'z', 'A' .. 'Z', '0' .. '9');
-    my @bytes = unpack 'C*', read_urandom(16);
-    return join '', map { $alpha[ $_ % 62 ] } @bytes;
+    # Rejection sampling: 62 does not divide 256, so `% 62` would over-weight
+    # the first 8 letters ('a'..'h') ~25%. Draw bytes until each is < 248
+    # (62 * 4, the largest multiple of 62 that fits a byte) — the remaining
+    # 8 values are discarded, so every symbol is equally likely.
+    my @out;
+    while (@out < $len) {
+        for my $b (unpack 'C*', read_urandom($len - @out)) {
+            next if $b >= 248;
+            push @out, $alpha[ $b % 62 ];
+            last if @out == $len;
+        }
+    }
+    return join '', @out;
 }
 
 sub otpauth_uri {

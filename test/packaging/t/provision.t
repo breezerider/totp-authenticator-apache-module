@@ -422,4 +422,55 @@ unlike $deploy, qr{\bBASE32=}, 'inline base32 secret alphabet is gone';
 unlike $deploy, qr{\bhtpasswd\s+-bc},
     'inline htpasswd creation is gone (delegated via --htpasswd)';
 
+# =========================================================================
+# 17. gen_password: rejection sampling, not modulo bias
+# =========================================================================
+# `% 62` on a full 0..255 byte over-weights the first 8 symbols ('a'..'h') by
+# ~25%. Assert the property that matters — no single symbol is favoured — by
+# sampling the generator many times and checking the observed spread is within
+# what uniform sampling produces. This is a statistical test with a wide
+# margin, so it cannot flake on true uniform output; modulo bias (a 25% skew on
+# 8 of 62 symbols) is far outside the margin.
+{
+    my $script_src = slurp($SCRIPT) // '';
+    like $script_src, qr/next if \$b >= 248;/,
+        'gen_password discards the 8 values that would bias `% 62`';
+
+    # Drive the generated script's own generator in-process.
+    my $probe = qx{$^X -e '
+        my \$src = do { local \$/; open my \$fh, "<", q{$SCRIPT} or die; <\$fh> };
+        # Pull out just gen_password + read_urandom and eval them.
+        my (\$ru) = \$src =~ /(sub read_urandom \{.*?\n\})/s;
+        my (\$gp) = \$src =~ /(sub gen_password \{.*?\n\})/s;
+        die "extract failed" unless \$ru && \$gp;
+        eval \$ru; die \$@ if \$@;
+        eval \$gp; die \$@ if \$@;
+        my %h;
+        for (1 .. 4000) { \$h{\$_}++ for split //, gen_password() }
+        print join(" ", map { \$h{\$_} // 0 } sort keys %h);
+    ' 2>/dev/null};
+
+    my @counts = split ' ', $probe;
+    if (@counts != 62) {
+        fail "password symbol histogram has 62 buckets (got " . scalar(@counts) . ")";
+    } else {
+        my $total = 0;
+        $total += $_ for @counts;
+        my $expected = $total / 62;
+        my $max_dev  = 0;
+        for my $c (@counts) {
+            my $d = abs($c - $expected) / $expected;
+            $max_dev = $d if $d > $max_dev;
+        }
+        # Uniform sampling over 4000*16 draws: per-symbol sigma is ~sqrt(npq)
+        # ~ 32, i.e. ~5% of the mean. Modulo bias would put 8 symbols at
+        # +25%. A 15% ceiling separates the two by a wide margin.
+        ok $max_dev < 0.15,
+            sprintf('all 62 symbols within 15%% of the mean (max deviation %.1f%%)',
+                    $max_dev * 100);
+        my $min = (sort { $a <=> $b } @counts)[0];
+        ok $min > 0, 'every symbol actually appears';
+    }
+}
+
 done_testing;
