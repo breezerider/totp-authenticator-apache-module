@@ -345,14 +345,13 @@ read_user_config(request_rec *r, const char *user, const char *token_dir,
                  totp_filename_mode mode)
 {
     const char *config_path =
-        totp_user_filepath(r->pool, token_dir, TOTP_SUFFIX_TOKEN, user, mode,
-                           totp_log_apache, r);
+        totp_user_filepath(r->pool, token_dir, TOTP_SUFFIX_TOKEN, user, mode);
     if (config_path == NULL) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
                       "read_user_config: invalid user name for filename mode");
         return NULL;
     }
-    return read_user_config_pure(r->pool, totp_log_apache, r, user, config_path);
+    return read_user_config_pure(r->pool, totp_log_apache, r, config_path);
 }
 
 /**
@@ -374,6 +373,31 @@ get_user_config(request_rec *r, const char *user)
     }
 
     return read_user_config(r, user, conf->tokenDir, conf->user_filename_mode);
+}
+
+/* user-filename-mode: resolve a per-user state file and its `.lock` sibling in
+ * one validity check (both derive from the same user + mode, so one check
+ * covers both). Fail-closed: logs with the caller's label and returns false
+ * when the name is invalid for the configured mode. */
+static bool
+state_file_paths(request_rec *r, totp_auth_config_rec *conf, const char *user,
+                 const char *suffix, const char *caller,
+                 const char **filepath, const char **lock_filepath)
+{
+    const char *base = totp_user_filename(r->pool, user,
+                                          conf->user_filename_mode);
+
+    if (base == NULL) {
+        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                      "%s: invalid user name for filename mode", caller);
+        return false;
+    }
+    /* One validity check, two paths: the lock sibling derives from the same
+     * basename, so it cannot fail independently. */
+    *filepath      = apr_psprintf(r->pool, "%s/%s%s", conf->stateDir, base, suffix);
+    *lock_filepath = apr_psprintf(r->pool, "%s/%s%s", conf->stateDir, base,
+                                  TOTP_SUFFIX_LOCK);
+    return true;
 }
 
 /* fd-based lock impls (D1): open/close of the per-user `.lock` file lives in
@@ -614,22 +638,9 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    code_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_CODES,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (code_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "mark_code_invalid: invalid user name for filename mode");
+    if (!state_file_paths(r, conf, user, TOTP_SUFFIX_CODES, "mark_code_invalid",
+                          &code_filepath, &lock_filepath))
         return false;
-    }
-    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (lock_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "mark_code_invalid: invalid user name for filename mode");
-        return false;
-    }
 
     /* per-user exclusive lock: separate `.lock` fd, outliving the target's
      * mmap cleanup; on open failure deny (fail-closed). */
@@ -701,22 +712,9 @@ verify_totp_code(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    code_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_CODES,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (code_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "verify_totp_code: invalid user name for filename mode");
+    if (!state_file_paths(r, conf, user, TOTP_SUFFIX_CODES, "verify_totp_code",
+                          &code_filepath, &lock_filepath))
         return false;
-    }
-    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (lock_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "verify_totp_code: invalid user name for filename mode");
-        return false;
-    }
 
     /* per-user exclusive lock (create-on-first-use, never deleted); on open
      * failure deny (fail-closed). */
@@ -790,22 +788,9 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
     }
 
     /* set code file path */
-    login_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOGINS,
-                                        user, conf->user_filename_mode,
-                                        totp_log_apache, r);
-    if (login_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "check_rate_limit: invalid user name for filename mode");
+    if (!state_file_paths(r, conf, user, TOTP_SUFFIX_LOGINS, "check_rate_limit",
+                          &login_filepath, &lock_filepath))
         return false;
-    }
-    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (lock_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "check_rate_limit: invalid user name for filename mode");
-        return false;
-    }
 
     /* per-user exclusive lock (create-on-first-use); on open failure deny
      * (fail-closed). */
@@ -864,23 +849,9 @@ run_scratch_op(request_rec *r, const char *user, totp_auth_config_rec *conf,
         return false;   /* no state dir: cannot verify or persist -> fail-closed */
     }
 
-    consumed_path = totp_user_filepath(r->pool, conf->stateDir,
-                                       TOTP_SUFFIX_SCRATCH_CONSUMED, user,
-                                       conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (consumed_path == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "scratch consumption: invalid user name for filename mode");
+    if (!state_file_paths(r, conf, user, TOTP_SUFFIX_SCRATCH_CONSUMED,
+                          "scratch consumption", &consumed_path, &lock_filepath))
         return false;
-    }
-    lock_filepath = totp_user_filepath(r->pool, conf->stateDir, TOTP_SUFFIX_LOCK,
-                                       user, conf->user_filename_mode,
-                                       totp_log_apache, r);
-    if (lock_filepath == NULL) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
-                      "scratch consumption: invalid user name for filename mode");
-        return false;
-    }
 
     status = apr_file_open(&lock_fd, lock_filepath,
                            APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,

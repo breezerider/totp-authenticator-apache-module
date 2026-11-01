@@ -1169,8 +1169,7 @@ G10_window_size_missing(abts_case *tc, void *data)
     (void) data;
     write_cfg("e1_ws", "\" WINDOW_SIZE\n");
     g_warn_count = 0;
-    cfg = read_user_config_pure(p, log_recording, NULL, "e1_ws",
-                                apr_pstrcat(p, temp_dir, "/e1_ws", NULL));
+    cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_ws", NULL));
     ABTS_PTR_NOTNULL(tc, cfg);
     ABTS_INT_EQUAL(tc, 0, cfg->window_size);
     ASSERT_WARNS(tc, 1);
@@ -1184,8 +1183,7 @@ G10_rate_limit_missing(abts_case *tc, void *data)
     (void) data;
     write_cfg("e1_rl", "\" RATE_LIMIT\n");
     g_warn_count = 0;
-    cfg = read_user_config_pure(p, log_recording, NULL, "e1_rl",
-                                apr_pstrcat(p, temp_dir, "/e1_rl", NULL));
+    cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_rl", NULL));
     ABTS_PTR_NOTNULL(tc, cfg);
     ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
     ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
@@ -1200,8 +1198,7 @@ G10_rate_limit_partial(abts_case *tc, void *data)
     (void) data;
     write_cfg("e1_rlp", "\" RATE_LIMIT 5\n");
     g_warn_count = 0;
-    cfg = read_user_config_pure(p, log_recording, NULL, "e1_rlp",
-                                apr_pstrcat(p, temp_dir, "/e1_rlp", NULL));
+    cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_rlp", NULL));
     ABTS_PTR_NOTNULL(tc, cfg);
     ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
     ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
@@ -1539,36 +1536,31 @@ static void G12_golden_vectors(abts_case *tc, void *data)
 {
     (void) data;
     ABTS_STR_EQUAL(tc, "MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
-        totp_user_filename(p, "alice@example.org", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+        totp_user_filename(p, "alice@example.org", TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH",
-        totp_user_filename(p, "t23email@example.org", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+        totp_user_filename(p, "t23email@example.org", TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "OVZWK4RLORQWOQDTOVRC4ZLYMFWXA3DFFZRW63I",
-        totp_user_filename(p, "user+tag@sub.example.com", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+        totp_user_filename(p, "user+tag@sub.example.com", TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "MEXGEK3DFVSF6ZKAMY",
-        totp_user_filename(p, "a.b+c-d_e@f", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+        totp_user_filename(p, "a.b+c-d_e@f", TOTP_FILENAME_BASE32));
     /* case is preserved and changes the encoding (contract: no normalization) */
     ABTS_STR_EQUAL(tc, "IFWGSY3F",
-        totp_user_filename(p, "Alice", TOTP_FILENAME_BASE32, log_dummy, NULL));
+        totp_user_filename(p, "Alice", TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "MFWGSY3F",
-        totp_user_filename(p, "alice", TOTP_FILENAME_BASE32, log_dummy, NULL));
+        totp_user_filename(p, "alice", TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "ORSXG5DVONSXE",
-        totp_user_filename(p, "testuser", TOTP_FILENAME_BASE32, log_dummy, NULL));
+        totp_user_filename(p, "testuser", TOTP_FILENAME_BASE32));
 }
 
 static void G12_raw_identity(abts_case *tc, void *data)
 {
     (void) data;
     ABTS_STR_EQUAL(tc, "alice",
-        totp_user_filename(p, "alice", TOTP_FILENAME_RAW, log_dummy, NULL));
+        totp_user_filename(p, "alice", TOTP_FILENAME_RAW));
     ABTS_STR_EQUAL(tc, "aZ19",
-        totp_user_filename(p, "aZ19", TOTP_FILENAME_RAW, log_dummy, NULL));
+        totp_user_filename(p, "aZ19", TOTP_FILENAME_RAW));
     ABTS_PTR_EQUAL(tc, NULL,
-        totp_user_filename(p, "alice@example.org", TOTP_FILENAME_RAW,
-                           log_dummy, NULL));
+        totp_user_filename(p, "alice@example.org", TOTP_FILENAME_RAW));
 }
 
 static void G12_validator_base32(abts_case *tc, void *data)
@@ -1592,8 +1584,7 @@ static void G12_validator_base32(abts_case *tc, void *data)
     ABTS_TRUE(tc, !is_valid_username_pure("a:b", TOTP_FILENAME_BASE32));
     ABTS_TRUE(tc, !is_valid_username_pure("caf\xc3\xa9", TOTP_FILENAME_BASE32));
     ABTS_PTR_EQUAL(tc, NULL,
-        totp_user_filename(p, "../etc/passwd", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+        totp_user_filename(p, "../etc/passwd", TOTP_FILENAME_BASE32));
 }
 
 static void G12_validator_raw(abts_case *tc, void *data)
@@ -1629,8 +1620,7 @@ static void G12_length_caps(abts_case *tc, void *data)
     /* 128 raw bytes -> 205 base32 chars (fact 63) */
     buf[TOTP_USERNAME_MAX_BASE32] = '\0';
     {
-        const char *enc = totp_user_filename(p, buf, TOTP_FILENAME_BASE32,
-                                             log_dummy, NULL);
+        const char *enc = totp_user_filename(p, buf, TOTP_FILENAME_BASE32);
         ABTS_PTR_NOTNULL(tc, enc);
         ABTS_SIZE_EQUAL(tc, 205, strlen(enc));
     }
@@ -1641,34 +1631,32 @@ static void G12_filepath_suffixes(abts_case *tc, void *data)
     (void) data;
     ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_TOKEN, "alice@example.org",
-                           TOTP_FILENAME_BASE32, log_dummy, NULL));
+                           TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.codes",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_CODES, "alice@example.org",
-                           TOTP_FILENAME_BASE32, log_dummy, NULL));
+                           TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.lock",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_LOCK, "alice@example.org",
-                           TOTP_FILENAME_BASE32, log_dummy, NULL));
+                           TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.logins",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_LOGINS, "alice@example.org",
-                           TOTP_FILENAME_BASE32, log_dummy, NULL));
+                           TOTP_FILENAME_BASE32));
     ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.scratch-consumed",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_SCRATCH_CONSUMED,
-                           "alice@example.org", TOTP_FILENAME_BASE32,
-                           log_dummy, NULL));
+                           "alice@example.org", TOTP_FILENAME_BASE32));
     /* raw mode keeps 1.1.0 names byte-for-byte */
     ABTS_STR_EQUAL(tc, "/s/alice.codes",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_CODES, "alice",
-                           TOTP_FILENAME_RAW, log_dummy, NULL));
+                           TOTP_FILENAME_RAW));
     ABTS_STR_EQUAL(tc, "/s/alice.scratch-consumed",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_SCRATCH_CONSUMED, "alice",
-                           TOTP_FILENAME_RAW, log_dummy, NULL));
+                           TOTP_FILENAME_RAW));
     /* fail-closed NULLs */
     ABTS_PTR_EQUAL(tc, NULL,
-        totp_user_filepath(p, "/s", TOTP_SUFFIX_CODES, "", TOTP_FILENAME_RAW,
-                           log_dummy, NULL));
+        totp_user_filepath(p, "/s", TOTP_SUFFIX_CODES, "", TOTP_FILENAME_RAW));
     ABTS_PTR_EQUAL(tc, NULL,
         totp_user_filepath(p, NULL, TOTP_SUFFIX_CODES, "alice",
-                           TOTP_FILENAME_RAW, log_dummy, NULL));
+                           TOTP_FILENAME_RAW));
 }
 
 static void G12_default_mode(abts_case *tc, void *data)

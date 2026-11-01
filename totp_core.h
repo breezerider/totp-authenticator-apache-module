@@ -138,7 +138,7 @@ void apply_defaults(totp_user_config *cfg, const totp_defaults *d,
 
 /* Four Apache-only functions, pure variants (APR-only) */
 totp_user_config *read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
-                                        const char *user, const char *config_path);
+                                        const char *config_path);
 apr_status_t    check_n_update_file_helper_pure(apr_pool_t *pool, totp_log_fn log,
                                                 void *log_ctx, const char *filepath,
                                                 const void *entry, apr_size_t entry_size,
@@ -239,14 +239,12 @@ bool            is_valid_username_pure(const char *val, totp_filename_mode mode)
 
 /* Basename half: raw passthrough or base32-encoded username; NULL if invalid. */
 const char     *totp_user_filename(apr_pool_t *pool, const char *username,
-                                   totp_filename_mode mode,
-                                   totp_log_fn log, void *log_ctx);
+                                   totp_filename_mode mode);
 
 /* Full path `<dir>/<basename><suffix>`; NULL if invalid username or NULL
  * dir/suffix. NULL is fail-closed at the caller. */
 const char     *totp_user_filepath(apr_pool_t *pool, const char *dir,
                                    const char *suffix, const char *username,
-                                   totp_filename_mode mode,
-                                   totp_log_fn log, void *log_ctx);
+                                   totp_filename_mode mode);
 
 #endif /* TOTP_CORE_H */

@@ -98,15 +98,10 @@ is_valid_username_pure(const char *val, totp_filename_mode mode)
     if (val[0] == '.')                      /* whole-name "." / ".." and any
                                              * leading dot */
         return false;
+    /* The whitelist is ASCII-only, so it already rejects bytes >= 0x80,
+     * whitespace/controls, and the separator set (`/`, `\`, `|`). */
     for (tmp = val; *tmp; ++tmp) {
-        unsigned char c = (unsigned char) *tmp;
-        if (c >= 0x80)                      /* bytes >= 0x80 */
-            return false;
-        if (apr_isspace(c) || apr_iscntrl(c))
-            return false;                   /* whitespace / controls */
-        if (c == '/' || c == '\\' || c == '|')
-            return false;                   /* hard rejects */
-        if (!totp_user_char(c))
+        if (!totp_user_char((unsigned char) *tmp))
             return false;
     }
     return true;
@@ -114,9 +109,8 @@ is_valid_username_pure(const char *val, totp_filename_mode mode)
 
 const char *
 totp_user_filename(apr_pool_t *pool, const char *username,
-                   totp_filename_mode mode, totp_log_fn log, void *log_ctx)
+                   totp_filename_mode mode)
 {
-    (void) log; (void) log_ctx;
     if (!is_valid_username_pure(username, mode))
         return NULL;
     if (mode == TOTP_FILENAME_RAW)
@@ -128,13 +122,12 @@ totp_user_filename(apr_pool_t *pool, const char *username,
 
 const char *
 totp_user_filepath(apr_pool_t *pool, const char *dir, const char *suffix,
-                   const char *username, totp_filename_mode mode,
-                   totp_log_fn log, void *log_ctx)
+                   const char *username, totp_filename_mode mode)
 {
     const char *base;
     if (dir == NULL || suffix == NULL)
         return NULL;
-    base = totp_user_filename(pool, username, mode, log, log_ctx);
+    base = totp_user_filename(pool, username, mode);
     if (base == NULL)
         return NULL;
     return apr_psprintf(pool, "%s/%s%s", dir, base, suffix);
@@ -364,7 +357,7 @@ cb_scratch_consumed(const void *new_entry, const void *old_entry,
 
 totp_user_config *
 read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
-                      const char *user, const char *config_path)
+                      const char *config_path)
 {
     const char     *psep = " ";
     char           *config_filename;
@@ -375,7 +368,6 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     apr_file_t     *config_file;
     totp_user_config *user_config = NULL;
 
-    (void) user;                    /* retained for the call sites' shape */
     config_filename = (char *) config_path;
 
     status = apr_file_open(&config_file, config_filename,
