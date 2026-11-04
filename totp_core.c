@@ -115,9 +115,19 @@ totp_user_filename(apr_pool_t *pool, const char *username,
         return NULL;
     if (mode == TOTP_FILENAME_RAW)
         return apr_pstrdup(pool, username);
-    return apr_pencode_base32_binary(pool, (const unsigned char *) username,
-                                     (apr_ssize_t) strlen(username),
-                                     APR_ENCODE_NOPADDING, NULL);
+    /* run-5 F1 (cross-mode aliasing): namespace discriminator. The raw
+     * alphabet is a strict superset of the base32 output alphabet, so a
+     * bare base32 basename is ALSO a valid raw-mode username resolving to
+     * byte-identical token/state paths when two sections with different
+     * modes share tokenDir/stateDir. The "b32." prefix contains dots, and
+     * dots are invalid in a raw-mode username, so no raw request can ever
+     * reach a base32 file; within-mode base32 stays injective. */
+    return apr_pstrcat(pool, "b32.",
+                       apr_pencode_base32_binary(pool,
+                                                 (const unsigned char *) username,
+                                                 (apr_ssize_t) strlen(username),
+                                                 APR_ENCODE_NOPADDING, NULL),
+                       NULL);
 }
 
 const char *
@@ -1041,6 +1051,133 @@ totp_state_dir_registry_get(apr_pool_t *pool)
         return NULL;
     apr_pool_userdata_get((void **) &h, TOTP_STATE_DIR_REGISTRY_KEY, pool);
     return h;
+}
+
+/* run-5 F1: mixed-mode shared-dir guard. Separate registry (the sweep one
+ * is deliberately untouched: the sweep must never walk token dirs). Key is
+ * the resolved path; the value is an array of {owner, mode} entries, one per
+ * per-dir config section that named this path. A conflict is two DIFFERENT
+ * owner sections holding different modes on the same path — exactly the
+ * aliasing topology. NULL owners (server/vhost-level directives, unit
+ * harness) are recorded but never conflict-checked. */
+static apr_array_header_t *
+totp_mode_reg_entries_for(apr_pool_t *pool, apr_hash_t *h, const char *path)
+{
+    apr_array_header_t *a = apr_hash_get(h, path, APR_HASH_KEY_STRING);
+    if (a != NULL)
+        return a;
+    a = apr_array_make(pool, 2, sizeof(totp_dir_mode_entry));
+    if (a == NULL)
+        return NULL;
+    /* key copied variant: the DSO string literal must survive module reload */
+    apr_hash_set(h, apr_pstrdup(pool, path), APR_HASH_KEY_STRING, a);
+    return a;
+}
+
+/* Final-state semantics: the path is conflicted iff, after all entries' modes
+ * are set, it holds two DIFFERENT non-NULL owners with diverging modes. NULL
+ * owners (server/vhost-level directives, unit harness) never participate.
+ * This makes the check order-free: whichever of dir/mode directive comes
+ * first in a section, the validation sees the completed block's intent. */
+static bool
+totp_mode_reg_conflicted(const apr_array_header_t *a)
+{
+    int i, j;
+    const totp_dir_mode_entry *es = (const totp_dir_mode_entry *) a->elts;
+    for (i = 0; i < a->nelts; ++i) {
+        if (es[i].owner == NULL)
+            continue;
+        for (j = i + 1; j < a->nelts; ++j) {
+            if (es[j].owner == NULL)
+                continue;
+            if (es[i].owner != es[j].owner && es[i].mode != es[j].mode)
+                return true;
+        }
+    }
+    return false;
+}
+
+apr_status_t
+totp_dir_mode_register(apr_pool_t *pool, void *owner, const char *path,
+                       totp_filename_mode mode, const char **conflict_path)
+{
+    apr_hash_t          *h = NULL;
+    apr_array_header_t  *a;
+    totp_dir_mode_entry *e;
+    apr_status_t         rv;
+
+    if (pool == NULL || path == NULL)
+        return APR_EINVAL;
+    if (conflict_path != NULL)
+        *conflict_path = NULL;
+
+    apr_pool_userdata_get((void **) &h, TOTP_MODE_REGISTRY_KEY, pool);
+    if (h == NULL) {
+        h = apr_hash_make(pool);
+        if (h == NULL)
+            return APR_ENOMEM;
+        /* copying variant, NOT setn: same reason as the sweep registry */
+        rv = apr_pool_userdata_set(h, TOTP_MODE_REGISTRY_KEY, NULL, pool);
+        if (rv != APR_SUCCESS)
+            return rv;
+    }
+    a = totp_mode_reg_entries_for(pool, h, path);
+    if (a == NULL)
+        return APR_ENOMEM;
+    /* stage the candidate, then final-state-check (freeing on conflict) */
+    e = (totp_dir_mode_entry *) apr_array_push(a);
+    if (e == NULL)
+        return APR_ENOMEM;
+    e->owner = owner;
+    e->mode  = mode;
+    if (totp_mode_reg_conflicted(a)) {
+        a->nelts--;                     /* roll back the staged candidate */
+        if (conflict_path != NULL)
+            *conflict_path = path;
+        return APR_EEXIST;
+    }
+    return APR_SUCCESS;
+}
+
+/* Re-scan every registered path after an owner's re-registration: the owner's
+ * entries take the new mode; any path now held by two different-owner entries
+ * with diverging modes is reported through *conflict_path (first hit). */
+apr_status_t
+totp_dir_mode_update(apr_pool_t *pool, void *owner, totp_filename_mode mode,
+                     const char **conflict_path)
+{
+    apr_hash_index_t *hi;
+    apr_hash_t       *h = NULL;
+
+    if (pool == NULL || owner == NULL)
+        return APR_EINVAL;
+    if (conflict_path != NULL)
+        *conflict_path = NULL;
+
+    apr_pool_userdata_get((void **) &h, TOTP_MODE_REGISTRY_KEY, pool);
+    if (h == NULL)
+        return APR_SUCCESS;   /* nothing registered yet: nothing to conflict */
+
+    for (hi = apr_hash_first(pool, h); hi; hi = apr_hash_next(hi)) {
+        const char         *path = apr_hash_this_key(hi);
+        apr_array_header_t *a = (apr_array_header_t *) apr_hash_this_val(hi);
+        totp_dir_mode_entry *es;
+        int i;
+
+        if (a == NULL)
+            continue;
+        es = (totp_dir_mode_entry *) a->elts;
+        for (i = 0; i < a->nelts; ++i) {
+            if (es[i].owner == owner)
+                es[i].mode = mode;
+        }
+        if (totp_mode_reg_conflicted(a)) {
+            if (conflict_path != NULL)
+                *conflict_path = path;
+            return APR_EEXIST;
+        }
+    }
+    return APR_SUCCESS;
 }
 
 /* Cold start: no previous-generation children can exist. 0 = preflight pass,

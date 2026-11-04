@@ -61,6 +61,7 @@ abts_suite *F_state_dir_sweep_cold(abts_suite *suite);
 abts_suite *F_state_dir_sweep_graceful(abts_suite *suite);
 abts_suite *F_state_dir_registry_dedup(abts_suite *suite);
 abts_suite *F_sweep_is_cold(abts_suite *suite);
+abts_suite *F1_mode_registry(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -102,6 +103,7 @@ const struct testlist {
     {F_state_dir_sweep_graceful},
     {F_state_dir_registry_dedup},
     {F_sweep_is_cold},
+    {F1_mode_registry},
     {G12_user_filename_mode}
 };
 

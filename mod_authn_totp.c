@@ -57,6 +57,9 @@
 
 #include "totp_core.h"
 
+/* forward decl (defined at file bottom) so parse-time plumbing can use it */
+module AP_MODULE_DECLARE_DATA authn_totp_module;
+
 /* DI logging shim: one vsnprintf, then ap_log_rerror when a request is in
  * hand or ap_log_error at server scope (post_config passes log_ctx == NULL).
  * Pure-core levels map verbatim: TOTP_LOG_WARNING == APLOG_WARNING. */
@@ -153,16 +156,75 @@ create_authn_totp_server_config(apr_pool_t *p, server_rec *s)
 }
 
 /* TOTPAuthTokenDir: plain slot write (credentials, not swept). */
+/* run-5 F1: shared mode-conflict registry entry for TOTPAuthTokenDir. The
+ * sweep registry is stateDir-only; this one records both dir kinds with the
+ * parse-time filename mode so two sections of different modes sharing a dir
+ * become a configtest error instead of a live aliasing topology. The owner
+ * key is this section's per-dir conf (cmd->context via ap_get_module_config);
+ * server/vhost-context directives register with owner == NULL, which is
+ * recorded but never conflict-checked. */
+static const char *
+register_dir_mode(cmd_parms *cmd, const char *resolved, const char *directive)
+{
+    const char           *conflict = NULL;
+    void                 *mconfig = (cmd->context != NULL)
+                                     ? ap_get_module_config(cmd->context,
+                                                            &authn_totp_module)
+                                     : NULL;
+    totp_auth_config_rec *conf = (totp_auth_config_rec *) mconfig;
+    apr_status_t          rv;
+
+    rv = totp_dir_mode_register(cmd->server->process->pconf,
+                                /* per-dir conf (owner); NULL at server ctx */
+                                mconfig,
+                                resolved,
+                                conf ? conf->user_filename_mode
+                                     /* server ctx: conf is the server rec,
+                                      * mode still valid there */
+                                      : ((totp_auth_config_rec *)
+                                        ap_get_module_config(cmd->server->
+                                                             module_config,
+                                                             &authn_totp_module))
+                                            ->user_filename_mode,
+                                &conflict);
+    if (rv == APR_EEXIST)
+        return apr_psprintf(cmd->pool,
+                            "%s: \"%s\" is already used by sections with a "
+                            "different TOTPAuthUserFilenameMode (cross-mode "
+                            "aliasing is refused by this module); use one mode "
+                            "per shared directory, or separate directories",
+                            directive, resolved);
+    if (rv != APR_SUCCESS)
+        return apr_psprintf(cmd->pool,
+                            "%s: cannot register dir mode check: %d",
+                            directive, rv);
+    return NULL;
+}
+
+/* TOTPAuthTokenDir: plain slot write + run-5 F1 mode-conflict registration. */
 static const char *
 set_totp_auth_config_path(cmd_parms *cmd, void *offset, const char *path)
 {
-    return ap_set_file_slot(cmd, offset, path);
+    const char *rv = ap_set_file_slot(cmd, offset, path);
+    const char *resolved;
+
+    if (rv != NULL)
+        return rv;
+    if (path == NULL
+        || ap_state_query(AP_SQ_MAIN_STATE) == AP_SQ_MS_RUN_MPM)
+        return NULL;
+    resolved = ap_server_root_relative(cmd->pool, path);
+    if (resolved == NULL)
+        return "TOTPAuthTokenDir: cannot resolve path";
+    return register_dir_mode(cmd, resolved, "TOTPAuthTokenDir");
 }
 
 /* TOTPAuthStateDir: slot write + register the resolved path for the
  * post_config sweep. Registration happens only during config parse; a
  * .htaccess parse (MPM already running) is skipped, so per-request state dirs
- * are never registered — matching the documented "not swept" caveat. */
+ * are never registered — matching the documented "not swept" caveat.  Also
+ * registered in the run-5 F1 mode-conflict registry (stateDir + tokenDir both
+ * participate in the mixed-mode aliasing topology). */
 static const char *
 set_totp_auth_state_dir(cmd_parms *cmd, void *offset, const char *path)
 {
@@ -179,7 +241,7 @@ set_totp_auth_state_dir(cmd_parms *cmd, void *offset, const char *path)
     if (totp_state_dir_registry_add(cmd->server->process->pconf, resolved)
         != APR_SUCCESS)
         return "TOTPAuthStateDir: out of memory allocating registry";
-    return NULL;
+    return register_dir_mode(cmd, resolved, "TOTPAuthStateDir");
 }
 
 static const char *
@@ -249,19 +311,49 @@ set_totp_auth_form_size(cmd_parms *cmd, void *offset, const char *value)
     return NULL;
 }
 
-/* user-filename-mode: `raw` (1.1.0 names) or `base32` (RFC4648 basename).
- * Case-insensitive, matching set_totp_auth_config_disallow_reuse. */
+/* user-filename-mode: `raw` (1.1.0 names) or `base32` (RFC4648 basename,
+ * discriminated on disk as `b32.<enc>` — run-5 F1). Case-insensitive,
+ * matching set_totp_auth_config_disallow_reuse. Also re-checks every
+ * directory this section has already registered (tokenDir/stateDir) against
+ * the new mode, so directive order inside a <Directory> block cannot hide
+ * the mixed-mode topology: whichever order mode/dir come in, the pairing is
+ * validated at the END of the block and at configtest. */
 static const char *
 set_totp_user_filename_mode(cmd_parms *cmd, void *offset, const char *value)
 {
     totp_filename_mode *mode =
         (totp_filename_mode *) ((char *) offset + (long) cmd->info);
+    void       *mconfig = (cmd->context != NULL)
+                           ? ap_get_module_config(cmd->context,
+                                                  &authn_totp_module)
+                           : NULL;
+    const char *conflict = NULL;
+    apr_status_t rv;
+
     if (apr_strnatcasecmp(value, "raw") == 0)
         *mode = TOTP_FILENAME_RAW;
     else if (apr_strnatcasecmp(value, "base32") == 0)
         *mode = TOTP_FILENAME_BASE32;
     else
         return "TOTPAuthUserFilenameMode: expected raw or base32";
+
+    if (mconfig == NULL
+        || ap_state_query(AP_SQ_MAIN_STATE) == AP_SQ_MS_RUN_MPM)
+        return NULL;
+    rv = totp_dir_mode_update(cmd->server->process->pconf, mconfig, *mode,
+                              &conflict);
+    if (rv == APR_EEXIST)
+        return apr_psprintf(cmd->pool,
+                            "TOTPAuthUserFilenameMode: \"%s\" is already "
+                            "used by sections with a different "
+                            "TOTPAuthUserFilenameMode (cross-mode aliasing "
+                            "is refused by this module); use one mode per "
+                            "shared directory, or separate directories",
+                            conflict);
+    if (rv != APR_SUCCESS)
+        return apr_psprintf(cmd->pool,
+                            "TOTPAuthUserFilenameMode: cannot re-check "
+                            "registered directories: %d", rv);
     return NULL;
 }
 

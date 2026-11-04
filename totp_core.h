@@ -261,4 +261,26 @@ const char     *totp_user_filepath(apr_pool_t *pool, const char *dir,
                                    const char *suffix, const char *username,
                                    totp_filename_mode mode);
 
+/* run-5 F1: mixed-mode shared-dir guard. A second parse-time registry
+ * recording (path, per-dir section owner, filename mode) for every
+ * TOTPAuthTokenDir / TOTPAuthStateDir resolved during config parse. Two
+ * DIFFERENT owner sections naming the same path with diverging modes is the
+ * cross-mode aliasing topology; register/update report it through
+ * *conflict_path (= APR_EEXIST) so the directive handler turns it into a
+ * configtest-visible error string. */
+#define TOTP_MODE_REGISTRY_KEY "totp_dir_mode_registry"
+
+typedef struct {
+    void              *owner;   /* per-dir conf pointer; NULL = unchecked  */
+    totp_filename_mode mode;
+} totp_dir_mode_entry;
+
+apr_status_t totp_dir_mode_register(apr_pool_t *pool, void *owner,
+                                    const char *path,
+                                    totp_filename_mode mode,
+                                    const char **conflict_path);
+apr_status_t totp_dir_mode_update(apr_pool_t *pool, void *owner,
+                                  totp_filename_mode mode,
+                                  const char **conflict_path);
+
 #endif /* TOTP_CORE_H */

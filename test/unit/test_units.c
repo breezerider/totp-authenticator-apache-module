@@ -1570,20 +1570,22 @@ F_sweep_is_cold(abts_suite *suite)
 static void G12_golden_vectors(abts_case *tc, void *data)
 {
     (void) data;
-    ABTS_STR_EQUAL(tc, "MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
+    /* run-5 F1: base32 basenames carry the "b32." namespace discriminator,
+     * so no raw-mode username can alias them (dots are invalid in raw) */
+    ABTS_STR_EQUAL(tc, "b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
         totp_user_filename(p, "alice@example.org", TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH",
+    ABTS_STR_EQUAL(tc, "b32.OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH",
         totp_user_filename(p, "t23email@example.org", TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "OVZWK4RLORQWOQDTOVRC4ZLYMFWXA3DFFZRW63I",
+    ABTS_STR_EQUAL(tc, "b32.OVZWK4RLORQWOQDTOVRC4ZLYMFWXA3DFFZRW63I",
         totp_user_filename(p, "user+tag@sub.example.com", TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "MEXGEK3DFVSF6ZKAMY",
+    ABTS_STR_EQUAL(tc, "b32.MEXGEK3DFVSF6ZKAMY",
         totp_user_filename(p, "a.b+c-d_e@f", TOTP_FILENAME_BASE32));
     /* case is preserved and changes the encoding (contract: no normalization) */
-    ABTS_STR_EQUAL(tc, "IFWGSY3F",
+    ABTS_STR_EQUAL(tc, "b32.IFWGSY3F",
         totp_user_filename(p, "Alice", TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "MFWGSY3F",
+    ABTS_STR_EQUAL(tc, "b32.MFWGSY3F",
         totp_user_filename(p, "alice", TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "ORSXG5DVONSXE",
+    ABTS_STR_EQUAL(tc, "b32.ORSXG5DVONSXE",
         totp_user_filename(p, "testuser", TOTP_FILENAME_BASE32));
 }
 
@@ -1596,6 +1598,44 @@ static void G12_raw_identity(abts_case *tc, void *data)
         totp_user_filename(p, "aZ19", TOTP_FILENAME_RAW));
     ABTS_PTR_EQUAL(tc, NULL,
         totp_user_filename(p, "alice@example.org", TOTP_FILENAME_RAW));
+}
+
+/* run-5 F1 — the aliasing core: for every base32-mode username, the RAW-mode
+ * filename of its own base32 basename must NOT resolve to anything valid
+ * (the basename contains dots, which the raw validator rejects), and the two
+ * modes' filenames for the same identity must always differ. This is the
+ * property the audit proved violated 120/120 before the prefix. */
+static void G12_namespace_safety(abts_case *tc, void *data)
+{
+    const char *cases[] = {
+        "t23email@example.org", "alice@example.org", "user+tag@sub.example.com",
+        "a.b+c-d_e@f", "Alice", "alice", "testuser",
+        "aZ19", "0123456789",
+        "user_reuse", "r04totpfresh",
+    };
+    int i;
+    (void) data;
+
+    for (i = 0; i < (int) (sizeof(cases) / sizeof(cases[0])); ++i) {
+        const char *b32fn = totp_user_filename(p, cases[i],
+                                               TOTP_FILENAME_BASE32);
+        /* every base32-mode username is also a valid raw-mode username
+         * (alnum or [A-Za-z0-9@._+-]) — the audit's alias input shape */
+        ABTS_PTR_NOTNULL(tc, b32fn);
+        ABTS_TRUE(tc, is_valid_username_pure(cases[i], TOTP_FILENAME_BASE32));
+        if (is_valid_username_pure(cases[i], TOTP_FILENAME_RAW)) {
+            /* usable in RAW mode too: the pre-fix aliasing entry point */
+            ABTS_STR_EQUAL(tc, cases[i],
+                totp_user_filename(p, cases[i], TOTP_FILENAME_RAW));
+            /* the aliased path: raw-request for the base32 basename */
+            ABTS_PTR_EQUAL(tc, NULL,
+                totp_user_filename(p, b32fn, TOTP_FILENAME_RAW));
+        }
+        /* the raw filename of the bare encoding (if it were valid raw) must
+         * never equal the discriminated filename */
+        ABTS_TRUE(tc, strcmp(b32fn, cases[i]) != 0);
+        ABTS_TRUE(tc, strncmp(b32fn, "b32.", 4) == 0);
+    }
 }
 
 static void G12_validator_base32(abts_case *tc, void *data)
@@ -1652,31 +1692,31 @@ static void G12_length_caps(abts_case *tc, void *data)
     buf[TOTP_USERNAME_MAX_RAW + 1] = '\0';
     ABTS_TRUE(tc, !is_valid_username_pure(buf, TOTP_FILENAME_RAW));
 
-    /* 128 raw bytes -> 205 base32 chars (fact 63) */
+    /* 128 raw bytes -> 205 base32 chars + 4 discriminator chars (run-5 F1) */
     buf[TOTP_USERNAME_MAX_BASE32] = '\0';
     {
         const char *enc = totp_user_filename(p, buf, TOTP_FILENAME_BASE32);
         ABTS_PTR_NOTNULL(tc, enc);
-        ABTS_SIZE_EQUAL(tc, 205, strlen(enc));
+        ABTS_SIZE_EQUAL(tc, 209, strlen(enc));
     }
 }
 
 static void G12_filepath_suffixes(abts_case *tc, void *data)
 {
     (void) data;
-    ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
+    ABTS_STR_EQUAL(tc, "/s/b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_TOKEN, "alice@example.org",
                            TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.codes",
+    ABTS_STR_EQUAL(tc, "/s/b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.codes",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_CODES, "alice@example.org",
                            TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.lock",
+    ABTS_STR_EQUAL(tc, "/s/b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.lock",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_LOCK, "alice@example.org",
                            TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.logins",
+    ABTS_STR_EQUAL(tc, "/s/b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.logins",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_LOGINS, "alice@example.org",
                            TOTP_FILENAME_BASE32));
-    ABTS_STR_EQUAL(tc, "/s/MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.scratch-consumed",
+    ABTS_STR_EQUAL(tc, "/s/b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ.scratch-consumed",
         totp_user_filepath(p, "/s", TOTP_SUFFIX_SCRATCH_CONSUMED,
                            "alice@example.org", TOTP_FILENAME_BASE32));
     /* raw mode keeps 1.1.0 names byte-for-byte */
@@ -1719,10 +1759,88 @@ G12_user_filename_mode(abts_suite *suite)
     suite = abts_add_suite(suite, "G12_user_filename_mode");
     abts_run_test(suite, G12_golden_vectors, NULL);
     abts_run_test(suite, G12_raw_identity, NULL);
+    abts_run_test(suite, G12_namespace_safety, NULL);
     abts_run_test(suite, G12_validator_base32, NULL);
     abts_run_test(suite, G12_validator_raw, NULL);
     abts_run_test(suite, G12_length_caps, NULL);
     abts_run_test(suite, G12_filepath_suffixes, NULL);
     abts_run_test(suite, G12_default_mode, NULL);
+    return suite;
+}
+
+/* run-5 F1 — mode-conflict registry: two different owners on a shared path
+ * with diverging modes must be reported; same owner updates freely; NULL
+ * owners never conflict; pool clear resets everything. */
+static void F1_mode_registry_case(abts_case *tc, void *data)
+{
+    apr_pool_t *fresh;
+    int a, b;
+    const char *conflict = NULL;
+    (void) data;
+    current_tc = tc;
+
+    apr_pool_create(&fresh, p);
+    a = 1; b = 2;   /* distinct owner pointers */
+
+    /* no conflict: different owners, same mode */
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_dir_mode_register(fresh, &a, "/srv/d", TOTP_FILENAME_RAW, &conflict));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_dir_mode_register(fresh, &b, "/srv/d", TOTP_FILENAME_RAW, &conflict));
+
+    /* conflict: second owner flips the mode */
+    ABTS_INT_EQUAL(tc, APR_EEXIST,
+        totp_dir_mode_register(fresh, &b, "/srv/d", TOTP_FILENAME_BASE32,
+                               &conflict));
+    ABTS_STR_EQUAL(tc, "/srv/d", conflict);
+
+    /* owner may freely switch its own mode on a path only it holds —
+     * isolated pool, since update() legitimately reports the shared-path
+     * conflict /srv/d would now have (a flipped to base32, b still raw) */
+    {
+        apr_pool_t *fresh_solo;
+        apr_pool_create(&fresh_solo, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS,
+            totp_dir_mode_register(fresh_solo, &a, "/srv/solo",
+                                   TOTP_FILENAME_RAW, &conflict));
+        ABTS_INT_EQUAL(tc, APR_SUCCESS,
+            totp_dir_mode_update(fresh_solo, &a, TOTP_FILENAME_BASE32,
+                                 &conflict));
+        apr_pool_destroy(fresh_solo);
+    }
+
+    /* NULL owner is recorded but never conflicts */
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_dir_mode_register(fresh, NULL, "/srv/d", TOTP_FILENAME_RAW,
+                               &conflict));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS,
+        totp_dir_mode_register(fresh, NULL, "/srv/d2", TOTP_FILENAME_BASE32,
+                               &conflict));
+
+    /* update detects a conflict created by a mode flip after the fact */
+    {
+        apr_pool_t *fresh2;
+        apr_pool_create(&fresh2, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS,
+            totp_dir_mode_register(fresh2, &a, "/d2/shared", TOTP_FILENAME_RAW,
+                                   &conflict));
+        ABTS_INT_EQUAL(tc, APR_SUCCESS,
+            totp_dir_mode_register(fresh2, &b, "/d2/shared", TOTP_FILENAME_RAW,
+                                   &conflict));
+        /* owner b now claims base32 on the shared path while a stays raw */
+        ABTS_INT_EQUAL(tc, APR_SUCCESS,
+            totp_dir_mode_register(fresh2, &b, "/d2/shared", TOTP_FILENAME_RAW,
+                                   &conflict));
+        ABTS_INT_EQUAL(tc, APR_EEXIST,
+            totp_dir_mode_update(fresh2, &b, TOTP_FILENAME_BASE32, &conflict));
+        ABTS_STR_EQUAL(tc, "/d2/shared", conflict);
+    }
+    current_tc = NULL;
+}
+abts_suite *
+F1_mode_registry(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "F1_mode_registry");
+    abts_run_test(suite, F1_mode_registry_case, NULL);
     return suite;
 }
