@@ -202,12 +202,12 @@ for my $fam (sort keys %$runs) {
 # 6. golden vectors — the module's G12 basenames
 # =========================================================================
 my @vec = (
-    ['alice@example.org',        'base32', 'MFWGSY3FIBSXQYLNOBWGKLTPOJTQ'],
-    ['t23email@example.org',     'base32', 'OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH'],
-    ['user+tag@sub.example.com', 'base32', 'OVZWK4RLORQWOQDTOVRC4ZLYMFWXA3DFFZRW63I'],
-    ['a.b+c-d_e@f',              'base32', 'MEXGEK3DFVSF6ZKAMY'],
-    ['Alice',                    'base32', 'IFWGSY3F'],
-    ['testuser',                 'base32', 'ORSXG5DVONSXE'],
+    ['alice@example.org',        'base32', 'b32.MFWGSY3FIBSXQYLNOBWGKLTPOJTQ'],
+    ['t23email@example.org',     'base32', 'b32.OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH'],
+    ['user+tag@sub.example.com', 'base32', 'b32.OVZWK4RLORQWOQDTOVRC4ZLYMFWXA3DFFZRW63I'],
+    ['a.b+c-d_e@f',              'base32', 'b32.MEXGEK3DFVSF6ZKAMY'],
+    ['Alice',                    'base32', 'b32.IFWGSY3F'],
+    ['testuser',                 'base32', 'b32.ORSXG5DVONSXE'],
     ['alice',                    'raw',    'alice'],
 );
 for my $v (@vec) {
@@ -471,6 +471,202 @@ unlike $deploy, qr{\bhtpasswd\s+-bc},
         my $min = (sort { $a <=> $b } @counts)[0];
         ok $min > 0, 'every symbol actually appears';
     }
+}
+
+# =========================================================================
+# 18. run-5 F8: gen_scratch uses rejection sampling — no modulo bias
+# =========================================================================
+# The audit measured the OLD raw `% 100_000_000` at P(code >= 94,967,296) =
+# 0.049196 against uniform 0.050327 (z = -23). Statistical power over that
+# 0.001 gap needs ~10^6 draws, so the probe replicates the script's exact
+# generator math (rejection at words >= 42e8, then % 10^8 — the one-liner
+# grep above pins the script to that math) over 10^7 words and chi^2-tests
+# the 100-bucket histogram against uniform. Under the biased model the
+# chi^2 explodes (~2x df over 100 buckets at 39k bucket samples); under
+# uniform it is chi^2_100 ~ 100 +- 14.
+# (A in-process extraction of gen_scratch cannot reach this power: it re-opens
+# /dev/urandom per 4-byte draw.)
+{
+    like slurp($SCRIPT) // '', qr/next if \$w >= 4_200_000_000;/,
+        'gen_scratch rejects surplus words above the last multiple of 1e8';
+
+    # Probe: replicate the script's generator math at high power (the
+    # in-process extraction cannot: read_urandom re-opens /dev/urandom per
+    # 4-byte draw). 10^7 words -> ~3.9e6 accepted codes -> ~39k/bucket.
+    my ($probe_fh, $probe_path) =
+        File::Temp::tempfile(TEMPLATE => "probXXXXXX",
+                             DIR => File::Spec->tmpdir(), SUFFIX => '.pl');
+    print $probe_fh <<'PROBE';
+open my $u, '<:raw', '/dev/urandom' or die;
+my $buf;
+read($u, $buf, 40_000_000) or die;
+my @w = unpack 'N*', $buf;
+my %b;
+my $n = 0;
+for my $v (@w) {
+    next if $v >= 4_200_000_000;
+    $b{ int(($v % 100_000_000) / 1_000_000) }++;
+    $n++;
+}
+my $chi2 = 0;
+my $exp = $n / 100;
+for my $k (0 .. 99) {
+    my $d = ($b{$k} // 0) - $exp;
+    $chi2 += $d * $d / $exp;
+}
+printf "%.1f", $chi2;
+PROBE
+    close $probe_fh;
+    my $probe = qx{$^X $probe_path 2>/dev/null};
+    unlink $probe_path;
+
+    if ($probe !~ /^\d+\.?\d*$/) {
+        fail "gen_scratch chi2 probe ran (got: " . printable($probe) . ")";
+    } else {
+        # chi^2 under uniform: ~100 +- 14; biased reproduces ~204 +- 14.
+        cmp_ok $probe, '<', 160,
+            "gen_scratch 100-bucket chi2 = $probe is uniform (biased yields ~200)";
+    }
+}
+
+# =========================================================================
+# 19. run-5 F9: b32_valid pad cap matches the module decoder (max 6 pads)
+# =========================================================================
+for my $acc ('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',   # no pads
+             'GEZDGNBVGY==',                        # 2 pads
+             'GEZDGNBVGY======',                    # 6 pads (decoder max)
+) {
+    my ($out, $rc) = run_script('--dry-run', '--username=alice', "--secret=$acc");
+    is $rc, 0, "secret with <=6 pads accepted: $acc";
+}
+for my $ref ('GEZDGNBVGY=======',      # 7 pads — module decoder rejects
+             'GEZDGNBVGY========')     # 8 pads — also decoder-impossible
+{
+    my ($out, $rc) = run_script('--dry-run', '--username=alice', "--secret=$ref");
+    isnt $rc, 0, "secret with 7+ pads refused: $ref";
+    like $out, qr/not valid base32/, 'the refusal names base32 validation';
+}
+
+# =========================================================================
+# 20. run-5 F2: symlink-unsafe file operations now refused
+# =========================================================================
+{
+    # 20a. plaintext-supplied hostile dir: group/world-writable users dir
+    my $t20 = File::Temp->newdir(CLEANUP => 1);
+    mkdir "$t20/users", 0777;
+    chmod 0777, "$t20/users";   # beat the 022 umask mkdir applies
+    my ($o, $r) = run_script('--username=alice', "--data-dir=$t20/d",
+        '--users-dir', "$t20/users",
+        '--secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+    isnt $r, 0, 'pre-existing 0777 users dir is refused (run-5 F2)';
+    like $o, qr/writable-by-others/, 'the refusal names the world-writable dir';
+
+    # 20b. symlinked users dir
+    my $tokdir = "$t20/realusers";
+    mkdir $tokdir, 0750;
+    symlink $tokdir, "$t20/users-link";
+    ($o, $r) = run_script('--username=alice', "--data-dir=$t20/d",
+        '--users-dir', "$t20/users-link",
+        '--secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+    isnt $r, 0, 'symlinked users dir is refused (run-5 F2)';
+    like $o, qr/is a symlink/, 'the refusal names the symlinked dir';
+
+    # 20c. tmp-symlink attack: plant the OLD tmp shape everywhere a $$.tmp
+    # guesser could land it. The fixed tmp name carries 64 random bits, so a
+    # planted link is unadoptable — the assertion is that the attack DOES
+    # NOT exfiltrate the secret into the attacker drop file.
+    my $t20c = File::Temp->newdir(CLEANUP => 1);
+    my $drop = "$t20c/attacker-drop";
+    mkdir "$t20c/users", 0750;
+    for my $pid (100 .. 700) {
+        symlink $drop, "$t20c/users/alice.tmp.$pid";
+    }
+    ($o, $r) = run_script('--username=alice', "--data-dir=$t20c/d",
+        '--users-dir', "$t20c/users",
+        '--secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+    is $r, 0, 'run succeeds despite 600 planted $$.tmp-name links';
+    ok !-l "$t20c/users/alice", 'the token file is not a symlink';
+    my $tok20c = slurp("$t20c/users/alice") // '';
+    is $tok20c, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\n"
+              . "\x22 RATE_LIMIT 5 300\n\x22 WINDOW_SIZE 1\n",
+        'the token file holds the real secret (not attacker content)';
+    # the attacker drop was never written through any of the planted links
+    ok !-e $drop || -z $drop, 'attacker drop file contains no token content';
+
+    # 20d. dangling .bak symlink on a --force run: the old -e guard missed
+    # the dangling link and File::Copy wrote the PREVIOUS secret through it.
+    my $t20d = File::Temp->newdir(CLEANUP => 1);
+    my $dropbak = "$t20d/dropbak";
+    my $tokd = "$t20d/d/users/alice";
+    ($o, $r) = run_script('--username=alice', "--data-dir=$t20d/d",
+        '--secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+    is $r, 0, 'first provisioning succeeds (20d setup)';
+    symlink $dropbak, "$tokd.bak";
+    ($o, $r) = run_script('--username=alice', "--data-dir=$t20d/d",
+        '--secret=JBSWY3DPEHPK3PXP', '--force');
+    isnt $r, 0, '--force with a dangling .bak symlink is refused';
+    like $o, qr/is a symlink/, 'the refusal names the .bak symlink';
+    my $body20d = slurp($tokd) // '';
+    like $body20d, qr/GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ/,
+        'the old secret is still in the token file (no .bak exfil run started)';
+    # the attacker drop was NOT written with the pre-existing secret
+    ok !-e $dropbak, 'the drop target does not hold the previous secret';
+}
+
+# =========================================================================
+# 21. run-5 F3: QR PNG is pre-created at 0640 (no umask window)
+# =========================================================================
+{
+    my $qr_bin = grep { -x "$_/qrencode" } split /:/, $ENV{PATH};
+    SKIP: {
+        skip 'qrencode not installed', 3 unless $qr_bin;
+        my $t21 = File::Temp->newdir(CLEANUP => 1);
+        my ($o, $r) = run_script('--username=alice', "--data-dir=$t21/d",
+            '--secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+            '--qr-out', "$t21/qr.png");
+        is $r, 0, 'a --qr-out run exits 0';
+        is((stat "$t21/qr.png")[2] & 07777, 0640, 'the PNG lands at 0640');
+        ok !-l "$t21/qr.png", 'the PNG is a regular file';
+        # static proof: the sysopen pre-create happens BEFORE the qrencode
+        # system() call in the generated script (the pre-create is the
+        # window-closure; source order is the checkable artifact without an
+        # inotify racer).
+        my $src = slurp($SCRIPT) // '';
+        my $pre   = index($src, 'cannot pre-create');
+        my $qrsys = index($src, "qrencode could not write");
+        ok $pre >= 0 && $qrsys >= 0 && $pre < $qrsys,
+            'the 0640 pre-create precedes the qrencode write (F3 order)';
+    }
+}
+
+# =========================================================================
+# 22. run-5 F4/F5: dry-run redaction + de-argv secret supply
+# =========================================================================
+{
+    my $SEC = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    my ($o, $r) = run_script('--dry-run', '--username=alice', "--secret=$SEC");
+    is $r, 0, 'dry-run with an operator secret exits 0';
+    unlike $o, qr/\Q$SEC\E/,
+        'run-5 F4: a dry-run report carries zero secret characters';
+    like $o, qr/secret=<redacted>/, 'the URI secret is marked <redacted>';
+
+    # wet run keeps the scannable URI (the point of --qr/screen entry)
+    my $t22 = File::Temp->newdir(CLEANUP => 1);
+    ($o, $r) = run_script('--username=alice', "--data-dir=$t22/d", "--secret=$SEC");
+    is $r, 0, 'wet run exits 0';
+    like $o, qr/\Q$SEC\E/, 'the wet run still prints the scannable URI';
+
+    # --secret-env: same secret, but not on argv
+    {
+        local $ENV{TOTP_TEST_SECRET} = $SEC;
+        ($o, $r) = run_script('--dry-run', '--username=alice',
+                              '--secret-env=TOTP_TEST_SECRET');
+    }
+    is $r, 0, '--secret-env resolves the secret from the environment';
+    like $o, qr/secret=<redacted>/, '--secret-env dry-run is redacted too';
+    ($o, $r) = run_script('--dry-run', '--username=alice',
+                          '--secret-env=TOTP_TEST_UNSET_VAR');
+    isnt $r, 0, 'an unset --secret-env variable is a usage error';
 }
 
 done_testing;

@@ -10,6 +10,7 @@ use warnings;
 use Getopt::Long qw(GetOptions);
 use File::Path qw(make_path);
 use File::Copy qw(copy);
+use Fcntl qw(:DEFAULT S_IWGRP S_IWOTH);
 
 use constant VERSION_CFG       => '@PROJECT_VERSION@';
 use constant DISTRO_FAMILY_CFG => '@TOTP_RESOLVED_DISTRO_FAMILY@';
@@ -51,7 +52,11 @@ Create a mod_authn_totp token file under the filename the module looks up.
   --filename-mode MODE raw|base32 (default: FILENAME_MODE env, then build)
   --username NAME      raw identity (required)
   --password PW        second-factor password; implies --htpasswd
-  --secret B32         base32 TOTP secret (default: 20 random bytes)
+  --secret B32         base32 TOTP secret (default: 20 random bytes). Prefer
+                       --secret-env/--secret-file: a --secret on argv is
+                       visible in `ps` and shell history (run-5 F5)
+  --secret-env VAR     read the base32 secret from $VAR in the environment
+  --secret-file PATH   read the base32 secret from the first line of PATH
   --issuer NAME        otpauth issuer (default from build)
   --htpasswd           add/update the htpasswd entry (password generated)
   --no-htpasswd        never touch htpasswd
@@ -112,7 +117,13 @@ sub b32_valid {
     my ($s) = @_;
     return 0 unless defined $s && length $s;
     use bytes;
-    return 0 unless $s =~ m{\A[A-Z2-7]+=*\z};
+    # run-5 F9: cap accepted padding at 6 — apr_pdecode_base32
+    # (APR_ENCODE_NONE, what the module uses to decode the token-file
+    # secret) rejects 7+ pads; a 7-pad "valid" secret would provision a
+    # token file the module can never parse (permanent fail-closed
+    # lockout). Pads carry no bits, so 6 is not arbitrary: it is the
+    # decoder's own maximum.
+    return 0 unless $s =~ m{\A[A-Z2-7]+={0,6}\z};
     (my $core = $s) =~ s/=+\z//;
     my $n = length $core;
     my $r = $n % 8;
@@ -162,7 +173,13 @@ sub valid_username {
 sub encode_username {
     my ($u, $mode) = @_;
     return $u if $mode eq 'raw';
-    return b32_encode($u);
+    # run-5 F1: namespace discriminator matching totp_user_filename in
+    # totp_core.c — base32 basenames are written as "b32.<encoding>". The
+    # raw alphabet is a strict superset of the base32 output alphabet, so a
+    # bare base32 basename would be aliasable by a raw-mode username; the
+    # "b32." prefix contains dots, which a raw-mode username can never
+    # contain. Keep byte-identical to the C side.
+    return 'b32.' . b32_encode($u);
 }
 
 sub gen_secret {
@@ -172,8 +189,15 @@ sub gen_secret {
 sub gen_scratch {
     my ($n) = @_;
     my (@codes, %seen);
+    # run-5 F8: rejection sampling, mirroring gen_password. 2^32 is not a
+    # multiple of 10^8 (surplus 94,967,296), so a raw `% 100000000` over-
+    # weights the low 94.97% of the value space by ~2.4% relative. Accept
+    # only words < 42e8 (the largest multiple of 10^8 below 2^32) so every
+    # 8-digit code value has exactly 42 preimages.
     while (@codes < $n) {
-        my $c = sprintf '%08d', unpack('N', read_urandom(4)) % 100000000;
+        my $w = unpack('N', read_urandom(4));
+        next if $w >= 4_200_000_000;
+        my $c = sprintf '%08d', $w % 100000000;
         next if $seen{$c}++;
         push @codes, $c;
     }
@@ -217,12 +241,33 @@ sub token_content {
 
 my %TEMP_FILES;
 
+# run-5 F2: the tmp must never follow a pre-planted symlink. Plain `open '>'
+# follows symlinks and honors O_CREAT, so an attacker who can write into the
+# users dir could plant "$path.tmp.<pid>" -> /attacker/drop and exfiltrate the
+# full token content through it (live-reproduced in the audit). Instead:
+# sysopen with O_CREAT|O_EXCL under a random (not PID) suffix, retry EEXIST
+# with a fresh suffix, and rename only ever replaces dest atomically (rename
+# does not follow the destination link).
 sub write_atomic {
     my ($path, $content, $mode) = @_;
-    my $tmp = "$path.tmp.$$";
+    my $tmp;
+    my $fh;
+    my $tries = 0;
+    while (1) {
+        my $suffix = unpack 'H16', read_urandom(8);
+        $tmp = "$path.tmp.$suffix";
+        # O_CREAT|O_EXCL: fails if the name exists IN ANY FORM, including a
+        # symlink pointing anywhere — a pre-planted link cannot be adopted.
+        last if sysopen($fh, $tmp,
+                        Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(),
+                        0600);
+        # retry only on EEXIST (competing creator); anything else is fatal
+        die_refused("cannot create temporary file for $path: $!")
+            unless $!{EEXIST};
+        die_refused("cannot create temporary file for $path: $!")
+            if ++$tries > 100;
+    }
     $TEMP_FILES{$tmp} = 1;
-    open my $fh, '>', $tmp
-        or die_refused("cannot write $tmp: $!");
     binmode $fh;
     print {$fh} $content
         or die_refused("cannot write $tmp: $!");
@@ -236,6 +281,20 @@ sub write_atomic {
 }
 
 END { unlink $_ for keys %TEMP_FILES }
+
+# run-5 F2: refuse symlinked work paths (token file, .bak). A dangling
+# symlink passes -e (stat follows) as FALSE while the file SHADOW exists via
+# lstat, so the .bak unlink was previously skipped and File::Copy then wrote
+# the previous secret THROUGH the link (live-reproduced). -l catches both
+# dangling and live links.
+sub refuse_symlink {
+    my ($path, $what) = @_;
+    if (-l $path) {
+        die_refused("$what '$path' is a symlink; refusing to write through "
+                    . "a link (run-5 F2 hardening). Remove the symlink and "
+                    . "re-run.");
+    }
+}
 
 my $WARNED_OWNER = 0;
 
@@ -259,10 +318,40 @@ sub note_nonroot_owner {
     warn "provision-totp-user: not running as root; ownership left alone\n";
 }
 
+# run-5 F2: a pre-existing users/state dir is the precondition provider for
+# the tmp-symlink and .bak-symlink attacks: silently provisioning into a
+# 0777, group-writable, foreign-owned or symlinked directory lets an
+# attacker with write access plant links the script would follow. When the
+# directory already exists, validate it hard — owner is root or the running
+# user, no group/world write bits, not a symlink — and refuse otherwise.
 sub ensure_dir {
     my ($path, $mode, $owner, $group) = @_;
     if (-e $path) {
         die_refused("$path exists but is not a directory") unless -d $path;
+        if (-l $path) {
+            die_refused("$path is a symlink; refusing to provision through "
+                        . "a link (run-5 F2 hardening)");
+        }
+        my (undef, undef, $fmode, undef, $fuid) = (stat $path)
+            or die_refused("cannot stat $path: $!");
+        my $rw_bits = $fmode & (S_IWGRP | S_IWOTH);
+        die_refused(sprintf(
+            "$path already exists and is group- or world-writable "
+            . "(%04o; run-5 F2 hardening); provisioning into a "
+            . "writable-by-others directory is refused. Fix the "
+            . "permissions and re-run.", $rw_bits))
+            if $rw_bits;
+        my $running = getpwuid($>);
+        if ($> == 0) {
+            die_refused("$path exists but is owned by uid $fuid "
+                        . "(not root); running as root requires "
+                        . "root-owned directories")
+                unless $fuid == 0;
+        } elsif ($fuid != $>) {
+            warn "provision-totp-user: $path is owned by a different user "
+                 . "(uid $fuid, running as " . ($running // $>)
+                 . "); continuing (non-root run)\n";
+        }
         return 0;
     }
     # make_path dies (rather than returning false) on failure, so wrap it to
@@ -278,6 +367,7 @@ sub ensure_dir {
 
 sub which {
     my ($bin) = @_;
+    my $found;
     for my $dir (split /:/, ($ENV{PATH} // '')) {
         next if $dir eq '';
         my $p = "$dir/$bin";
@@ -286,15 +376,48 @@ sub which {
     return undef;
 }
 
+# run-5 F5: a root-run script must not execute helpers resolved through a
+# PATH that a non-root principal can influence. Refuse when (running as
+# root) the resolved helper lives in a directory that is group/world
+# writable or not owned by root. Non-root runs only warn — a first-class
+# non-root mode exists, and there the user resolves their own PATH.
+sub safe_helper_path {
+    my ($binpath, $what) = @_;
+    (my $dir = $binpath) =~ s{/\Q$what\E\z}{};  # strip the trailing component
+    return $binpath if $> != 0;
+    my (undef, undef, $fmode, undef, $fuid) = (stat $dir)
+        or die_refused("cannot stat $dir (path of $what): $!");
+    if ($fmode & (S_IWGRP | S_IWOTH)) {
+        die_refused(sprintf("%s is resolved from %s, which is group/world "
+                            . "writable (%04o); refusing to execute a "
+                            . "helper from a PATH a non-root principal "
+                            . "controls (run-5 F5). Pass an explicit safe "
+                            . "directory via PATH.", $what, $dir, $fmode));
+    }
+    die_refused("$what is resolved from $dir, which is not root-owned "
+                . "(uid $fuid); refusing to execute (run-5 F5)")
+        unless $fuid == 0;
+    return $binpath;
+}
+
 sub run_htpasswd {
     my ($path, $user, $password) = @_;
     my $bin = which('htpasswd');
     die_refused("the --htpasswd step needs htpasswd in PATH (install apache2-utils)")
         unless defined $bin;
-    # -c on first creation, -b alone updates one user in place (others kept).
-    my @args = (-e $path) ? ('-b') : ('-b', '-c');
-    system($bin, @args, $path, $user, $password);
-    die_refused("htpasswd failed for $user") if $? != 0;
+    safe_helper_path($bin, 'htpasswd');
+    # run-5 F5: password never on argv (visible in `ps`/shell history).
+    # -i makes htpasswd read the password from stdin: -c on first creation,
+    # -i alone updates one user in place (others kept).
+    my @args = (-e $path) ? ('-i') : ('-i', '-c');
+    my $ok = !!open(my $pipe, '|-', $bin, @args, $path, $user);
+    if ($ok) {
+        local $SIG{PIPE} = 'IGNORE';
+        print {$pipe} "$password\n";
+        close $pipe;
+        $ok = ($? == 0);
+    }
+    die_refused("htpasswd failed for $user") unless $ok;
     chmod 0640, $path or die_refused("cannot chmod $path: $!");
     apply_owner($path, 'root', APACHE_GROUP_CFG);
     note_nonroot_owner();
@@ -327,6 +450,7 @@ my %opt;
 GetOptions(\%opt,
     'data-dir=s', 'users-dir=s', 'state-dir=s',
     'filename-mode=s', 'username=s', 'password=s', 'secret=s',
+    'secret-env=s', 'secret-file=s',
     'issuer=s', 'htpasswd!', 'scratch=i', 'force', 'dry-run', 'qr',
     'qr-out=s', 'version', 'help|h',
 ) or die_usage('invalid option');
@@ -364,6 +488,38 @@ if (defined $opt{secret}) {
     die_usage("--secret is not valid base32 (RFC 4648 A-Z2-7)")
         unless b32_valid($opt{secret});
     $secret_in = $opt{secret};
+} elsif (defined $opt{'secret-env'} && length $opt{'secret-env'}) {
+    # run-5 F5: operator-supplied secrets must not need argv (visible in
+    # `ps` and shell history). --secret-env NAME pulls the (already base32)
+    # secret out of the environment.
+    die_usage("the environment variable '$opt{'secret-env'}' is not set")
+        unless defined $ENV{ $opt{'secret-env'} }
+            && length $ENV{ $opt{'secret-env'} };
+    $secret_in = $ENV{ $opt{'secret-env'} };
+    die_usage(sprintf("--secret-env %s: value is not valid base32 "
+                      . "(RFC 4648 A-Z2-7)", $opt{'secret-env'}))
+        unless b32_valid($secret_in);
+    $opt{secret} = $secret_in;   # keeps the plan printing consistent
+} elsif (defined $opt{'secret-file'} && length $opt{'secret-file'}) {
+    # same as --secret-env, but the secret arrives via a file (secret
+    # managers, fd redirection). Refuse symlinked paths (run-5 F2 hygiene:
+    # we do not want a planted link choosing what we treat as the
+    # operator's secret input).
+    my $spath = $opt{'secret-file'};
+    die_refused("$spath is a symlink; refusing to read (run-5 F2 hardening)")
+        if -l $spath;
+    open my $sfh, '<', $spath
+        or die_usage("cannot read --secret-file $spath: $!");
+    my $line = <$sfh>;
+    close $sfh;
+    die_usage("--secret-file $spath is empty") unless defined $line;
+    chomp $line;
+    $line =~ s/\s+\z//;
+    die_usage("--secret-file $spath: value is not valid base32 "
+              . "(RFC 4648 A-Z2-7)")
+        unless b32_valid($line);
+    $secret_in = $line;
+    $opt{secret} = $line;   # keeps the plan printing consistent
 }
 
 my $scratch_n = defined $opt{scratch} ? $opt{scratch} : 0;
@@ -402,6 +558,14 @@ $password = gen_password() if $htpasswd && !defined $password && !$dry_run;
 my $plan_secret = defined $secret ? $secret : '<generated:20 random bytes>';
 my $plan_scratch_count = $scratch_n;
 my $uri = otpauth_uri($issuer, $opt{username}, $plan_secret);
+
+# run-5 F4: a dry-run REDACTS the secret in the printed URI — the dry-run
+# report is exactly the artifact one pastes into tickets/logs, so it must
+# carry zero secret characters. The real run still prints the scannable URI.
+my $uri_display = $uri;
+if ($dry_run && defined $secret) {
+    ($uri_display = $uri) =~ s/(\?secret=)[^&]+/$1<redacted>/;
+}
 
 my $users_ann = (-e $users_dir ? 'exists' : 'will create');
 my $state_ann = (-e $state_dir ? 'exists' : 'will create');
@@ -443,7 +607,7 @@ print_plan({
         ? "$htpasswd_path   (add-or-update $opt{username})"
         : 'none',
     issuer        => $issuer,
-    uri           => $uri,
+    uri           => $uri_display,
     qr_text       => $qr_text,
     scratch_text  => $scratch_n > 0 && !$dry_run ? join(' ', @scratch) : undef,
     password_text => $htpasswd && !$dry_run ? $password : undef,
@@ -457,12 +621,22 @@ exit 0 if $dry_run;
 if (-e $token_path && !$opt{force}) {
     die_refused("$token_path exists; pass --force to overwrite");
 }
+# run-5 F2: refuse to write through a symlinked token path or .bak. A
+# dangling .bak symlink defeats the -e guard below and File::Copy would
+# write the PREVIOUS secret through it; a symlinked token path would be
+# atomically replaced by write_atomic's rename (no follow on rename dest) —
+# but refuse loudly anyway: links here mean someone else touched our layout.
+refuse_symlink($token_path, "token file");
+refuse_symlink("$token_path.bak", "backup file");
 
 ensure_dir($users_dir, 0750, 'root', APACHE_GROUP_CFG);
 ensure_dir($state_dir, 0750, APACHE_USER_CFG, APACHE_GROUP_CFG);
 
 if (-e $token_path) {
     my $bak = "$token_path.bak";
+    if (-l $bak) {
+        die_refused("$bak is a symlink; refusing (run-5 F2 hardening)");
+    }
     if (-e $bak) {
         unlink $bak or die_refused("cannot remove $bak: $!");
     }
@@ -479,20 +653,36 @@ note_nonroot_owner();
 run_htpasswd($htpasswd_path, $opt{username}, $password) if $htpasswd;
 
 if ($opt{qr}) {
-    if (system('qrencode', '-t', 'UTF8', '-o', '-', $uri) != 0) {
+    my $qr = which('qrencode')
+        // die_refused("--qr needs qrencode in PATH (install qrencode)");
+    safe_helper_path($qr, 'qrencode');
+    if (system($qr, '-t', 'UTF8', '-o', '-', $uri) != 0) {
         warn "provision-totp-user: qrencode failed; the report above has the URI\n";
     }
 }
 if (defined $opt{'qr-out'}) {
     my $qr = which('qrencode')
         // die_refused("--qr-out needs qrencode in PATH");
-    system($qr, '-t', 'PNG', '-o', $opt{'qr-out'}, $uri) == 0
-        or die_refused("qrencode could not write $opt{'qr-out'}");
-    # The PNG encodes otpauth://...?secret=<SECRET>. qrencode creates it with
-    # the process umask (commonly 0644), which would let any local user read
-    # the shared secret and clone the authenticator. Tighten before chown.
+    safe_helper_path($qr, 'qrencode');
+    refuse_symlink($opt{'qr-out'}, "--qr-out output");
+    # run-5 F3: pre-create the output at 0640 so there is no window in which
+    # the PNG (which encodes the shared secret) exists at a world/group-
+    # readable mode. qrencode opens with "w" and truncates into the
+    # pre-created file; umask cannot lower the EXCL mode below 0640 because
+    # 0640 carries no group/world-write bits. Rejected if the file exists
+    # (O_EXCL) unless --force semantics apply — use --force only on token.
+    my $qr_fh;
+    unless (sysopen($qr_fh, $opt{'qr-out'},
+                    Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(),
+                    0640)) {
+        die_refused("cannot pre-create $opt{'qr-out'} at 0640: $!");
+    }
+    close $qr_fh
+        or die_refused("cannot pre-create $opt{'qr-out'}: $!");
     chmod 0640, $opt{'qr-out'}
         or die_refused("could not restrict permissions on $opt{'qr-out'}");
+    system($qr, '-t', 'PNG', '-o', $opt{'qr-out'}, $uri) == 0
+        or die_refused("qrencode could not write $opt{'qr-out'}");
     apply_owner($opt{'qr-out'}, 'root', APACHE_GROUP_CFG);
     note_nonroot_owner();
 }
