@@ -7,12 +7,22 @@ multiple files to infer and that an agent would likely guess wrong.
 
 Apache httpd loadable module implementing TOTP authentication (Google
 Authenticator compatible) + optional AND-combined second factor (MFA).
-Two source files: `mod_authn_totp.c` (~1463 lines, Apache-facing) and
-`totp_core.c` (~795 lines, APR-only pure logic). Build with CMake. The
+Two source files: `mod_authn_totp.c` (Apache-facing) and `totp_core.c`
+(APR-only pure logic). Build with CMake. The
 pure core is compiled ONCE as an OBJECT library and linked into both the
 module DSO and the unit test binary — single source of truth, no
 compile-twice. Do not split `totp_core.c` when adding logic the unit
 tests need to cover; put it there and link the new target.
+
+On-disk naming: in `raw` filename mode the per-user basename is the
+username verbatim; in `base32` mode it is `b32.<base32-of-username>` —
+the `b32.` prefix is a namespace discriminator (run-5 F1) that must never
+be dropped, because a bare base32 basename is exactly a valid raw-mode
+username. The prefix is a parity contract between C
+`totp_user_filename` and Perl `encode_username` (generated script
+template) — change both together; goldens live in
+`test/unit/test_units.c` (suite `G12_user_filename_mode`) and
+`test/packaging/t/provision.t` §6.
 
 ## Build
 
@@ -67,7 +77,8 @@ perl test/integration/TEST
 `test/integration/*.t`. Prereqs: `Apache::Test` (CPAN `Apache-Test`),
 `Digest::HMAC_SHA1`, `httpd` in `PATH`, the DSO installed.
 
-`test/integration/TEST` wipes `test/integration/state/` on every run — consumed codes/logins reset so
+`test/integration/TEST` wipes `test/integration/state/` AND
+`test/integration/state-b32/` on every run — consumed codes/logins reset so
 prior runs don't poison this one. Don't persist state across runs.
 
 `test/integration/*.t` use plain **Test::More** (not Apache::Test response modules).
@@ -123,6 +134,16 @@ wipes `test/integration/state/` on every invocation, so prior runs
 don't poison the next one. Skip the cache only when explicitly asked,
 or when the run is sub-second (it isn't — httpd startup alone is ~5s).
 
+### Driver script tests — provision-totp-user
+
+`test/packaging/t/provision.t` (plain Test::More, driven with `prove`) is the
+behavioural harness for the GENERATED provisioning script. Every assertion
+configures the project into a throwaway build dir (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`)
+and runs `build/provision-totp-user` against File::Temp dirs — no httpd, no
+root. Includes the run-5 F2 live-attack repros (planted tmp-symlink farm,
+dangling `.bak`, hostile users dirs) and statistical generators (χ² probes).
+Run it directly: `prove test/packaging/t/provision.t`.
+
 ### Debian packaging — CMake gate proof
 
 The `debian/` tree is gated by `test/packaging/check-deb-packaging.sh` (run from the
@@ -135,6 +156,12 @@ tests with no live httpd required. The `.deb`-artifact proof lives in the
 Docker test harness (`test/packaging/`, see `docs/ristretto/manual-checks.md`
 §deb-packaging); the committed `debian/` files must stay valid for a plain
 host-side `dpkg-buildpackage -b -us -uc`.
+
+**Gotcha:** the gate does `rm -rf build` TWICE and leaves `build/` in the
+`TOTP_ENABLE_INTEGRATION_TESTS=OFF` state (integration ctest registration
+gone, registration is option-dependent). After running it, reconfigure for
+IT work: `rm -rf build && cmake -S . -B build`. A full gate run also needs
+several minutes (reconfigures + builds + 180+ probe-driven tests).
 
 ## Fixture conventions
 
@@ -157,9 +184,19 @@ for a user in `<Directory /protected/>` is burnt for the same user in
 `/protected/reuseoff/` too. Use dedicated usernames when isolation
 matters (pattern: `r05scratchreuse`, `t20alignusr`, `r04totpfresh`).
 
-`test/integration/state/` is wiped by `test/integration/TEST` but `test/integration/conf/` fixtures persist. Adding
+Filename-mode is configtest-isolated: sections with DIFFERENT
+`TOTPAuthUserFilenameMode` must not share a `TOTPAuthTokenDir`/`StateDir`
+(the module errors at parse time — `t24filename-namespace.t` proves both
+directive orders). The base32 fixture therefore lives in dedicated dirs:
+token files in `test/integration/conf-b32/` (example pinned user:
+`t23email@example.org` → file `b32.OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH`),
+state in `test/integration/state-b32/` (wiped by `TEST` like `state/`).
+
+`test/integration/state/` and `state-b32/` are wiped by `test/integration/TEST`
+but `test/integration/conf/` + `conf-b32/` fixtures persist. Adding
 a new fixture user requires editing `test/integration/conf/extra.conf.in` AND creating
-a matching token file in `test/integration/conf/`.
+a matching token file in `test/integration/conf/` (or `conf-b32/` with the
+`b32.` basename).
 
 ## Source structure
 
@@ -168,7 +205,13 @@ a matching token file in `test/integration/conf/`.
 - `totp_core.c` — pure APR: TOTP/HMAC generation, token hashing,
   callback policy (`cb_check_code` / `cb_verify_code` / `cb_rate_limit`
   / `cb_scratch_consumed`), file helper read-modify-rename, form
-  helpers, sid generation, AND-walk, install gate predicate.
+  helpers, sid generation, AND-walk, install gate predicate, the
+  load-time stateDir sweep, and TWO parse-time registries on `pconf`:
+  the sweep registry (stateDir paths only) and the run-5 F1 mode-conflict
+  registry (`TOTP_MODE_REGISTRY_KEY` — tokenDir+stateDir paths, per-dir
+  owner, filename mode; two different-owner sections with diverging modes
+  on one path = configtest error; the check is final-state pairwise so
+  directive order inside a block doesn't matter).
   Unit-tested via `test/unit/test_units.c` (ABTS). Anything touching `apr_*`
   but not Apache request config goes here.
 - `totp_core.h` — public API + shared types.
@@ -201,3 +244,13 @@ per-user config knobs.
 Directives follow `TOTPAuth*` prefix and `OR_AUTHCFG`. Time values in
 seconds. `set_totp_auth_form_size` is the template for a rich directive
 handler (digit + non-zero validation, configtest-visible error string).
+
+Provisioning script (`cmake/provision-totp-user.pl.in`, generated): never
+resolve or write file paths that a symlink could steer — tmp files are
+`sysopen O_CREAT|O_EXCL` under a urandom suffix, token/`.bak`/QR paths
+refuse `-l`, pre-existing dirs are validated (no world/group write, correct
+owner, no symlink). Secrets go via `--secret-env`/`--secret-file` or stdin
+(`htpasswd -i`), not argv; helpers (`htpasswd`, `qrencode`) go through
+`safe_helper_path` before any `system()` from a root run. Keep these
+patterns when extending — the attack repros in `provision.t` §20–22 fail
+loud if they regress.
