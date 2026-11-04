@@ -2,10 +2,11 @@
 
 This document describes the per-user configuration file that this module reads
 (`TOTPAuthTokenDir/<user>`, or under `base32` filename mode
-`TOTPAuthTokenDir/<base32(username)>`). The file's *contents* are unchanged; only
-its name changes with `TOTPAuthUserFilenameMode`. It is derived from the upstream
-format
-documented by
+`TOTPAuthTokenDir/b32.<base32(username)>`). The `b32.` prefix is a namespace
+discriminator so no raw-mode username can alias the file. The file's
+*contents* are unchanged; only its name changes with
+`TOTPAuthUserFilenameMode`. It is derived from the upstream format documented
+by
 [google/google-authenticator-libpam](https://github.com/google/google-authenticator-libpam/blob/master/FILEFORMAT)
 (used here under the Apache License, Version 2.0). This module uses a TOTP
 subset of the format: the base32 secret on the first line, quoted option
