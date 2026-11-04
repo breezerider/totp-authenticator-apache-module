@@ -918,6 +918,14 @@ totp_sweep_match_orphan(const char *name)
     p = strstr(name, ".logins.");
     if (p != NULL && p[8] != '\0')
         return true;
+    /* run-5 hardening note 1: crash/lock-failure orphans of the scratch
+     * consumption path were never swept. Tmp shape is
+     * "<user>.scratch-consumed.<16hex>"; the live ledger file is exactly
+     * "<user>.scratch-consumed" (no trailing dot+chars), so demanding a
+     * non-empty suffix after the trailing "." keeps the live file safe. */
+    p = strstr(name, ".scratch-consumed.");
+    if (p != NULL && p[18] != '\0')
+        return true;
     return false;
 }
 

@@ -1425,10 +1425,12 @@ F_state_dir_sweep_cold_case(abts_case *tc, void *data)
     state_dir_clean(tc, dir);
     apr_dir_make(dir, APR_OS_DEFAULT, p);
 
-    /* orphans: pre-fix deterministic + post-fix random shape */
+    /* orphans: pre-fix deterministic + post-fix random shape + the run-5
+     * hardening-note-1 scratch-ledger tmp shape */
     state_dir_sweep_plant(tc, dir, "user1.codes.<old_ts>",        0, "x");
     state_dir_sweep_plant(tc, dir, "user1.logins.<old_ts>",       0, "x");
     state_dir_sweep_plant(tc, dir, "user2.codes.<old_ts>.<rand>", 0, "x");
+    state_dir_sweep_plant(tc, dir, "user1.scratch-consumed.<16hex>", 0, "x");
     /* live base files — must NOT be touched */
     state_dir_sweep_plant(tc, dir, "user1.codes",             0, "live-codes");
     state_dir_sweep_plant(tc, dir, "user1.logins",            0, "live-logins");
@@ -1437,7 +1439,7 @@ F_state_dir_sweep_cold_case(abts_case *tc, void *data)
 
     g_warn_count = 0;
     st = totp_sweep_state_dir(p, dir, TOTP_SWEEP_COLD, log_recording, NULL);
-    ABTS_INT_EQUAL(tc, 3, st.reaped_total);
+    ABTS_INT_EQUAL(tc, 4, st.reaped_total);
     ABTS_INT_EQUAL(tc, 0, st.kept_young_total);
     ABTS_INT_EQUAL(tc, 0, st.warned_total);
     ASSERT_WARNS(tc, 0);
@@ -1445,6 +1447,7 @@ F_state_dir_sweep_cold_case(abts_case *tc, void *data)
     ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user1.codes.<old_ts>"));
     ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user1.logins.<old_ts>"));
     ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user2.codes.<old_ts>.<rand>"));
+    ABTS_TRUE(tc, !state_dir_path_exists("/tmp/totp_sweep_cold/user1.scratch-consumed.<16hex>"));
     ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.codes"));
     ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.logins"));
     ABTS_TRUE(tc, state_dir_path_exists("/tmp/totp_sweep_cold/user1.lock"));
