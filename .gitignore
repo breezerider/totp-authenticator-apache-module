@@ -20,3 +20,6 @@ test/integration/scripts/it-run.sock
 
 # Debian packaging harness build artifacts
 test/packaging/*.deb
+
+# IT base32-mode state dir (paired with test/integration/conf-b32/)
+test/integration/state-b32/

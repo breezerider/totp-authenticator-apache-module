@@ -48,9 +48,13 @@ my $top_dir    = abs_path("$serverroot/../..");
 unshift @INC, $serverroot;
 
 # Reset the runtime state dir so a previous integration run's consumed codes,
-# logins and scratch usage don't poison this run.
+# logins and scratch usage don't poison this run. state-b32 pairs with the
+# dedicated base32-mode fixture section (run-5 F1: mixed modes may not share
+# a stateDir any more, so t23's fixtures live in their own dir).
 remove_tree('state');
 mkdir 'state';
+remove_tree('state-b32');
+mkdir 'state-b32';
 # Re-create the tracked marker: remove_tree deletes the directory wholesale, so
 # without this the committed test/integration/state/.gitkeep disappears on every
 # run and shows up as a spurious deletion in `git status`.

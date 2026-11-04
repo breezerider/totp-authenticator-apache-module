@@ -335,16 +335,19 @@ TOTPAuthSessionCache shmcb
 </Location>
 
 # user-filename-mode (t23): base32 mode on a dedicated Directory. Token file is
-# looked up as <tokenDir>/<base32(username)>; REMOTE_USER stays the raw email
-# (proved by whoami.cgi). Scoped to this Directory only — the other
-# <Directory>/<Location> blocks are untouched, so the raw suite is byte-identical.
+# looked up as <tokenDir>/b32.<base32(username)> (run-5 F1: namespace-
+# discriminated so a raw-mode username can never alias it); REMOTE_USER stays
+# the raw email (proved by whoami.cgi). Dedicated conf-b32/state-b32 dirs:
+# since run-5 F1 the parse-time check REFUSES mixed filename modes sharing a
+# tokenDir/stateDir, so a base32 section sharing the raw sections' dirs is
+# now a configtest error (t24 proves that) and the fixture needs its own.
 <Directory "@serverroot@/htdocs/protected/filename">
     AuthType Basic
     AuthName "TOTP filename-mode test area"
     AuthBasicProvider totp
 
-    TOTPAuthTokenDir @serverroot@/conf
-    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthTokenDir @serverroot@/conf-b32
+    TOTPAuthStateDir @serverroot@/state-b32
     TOTPAuthExpires 360
     TOTPAuthUserFilenameMode base32
 

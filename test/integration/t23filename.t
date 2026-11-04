@@ -1,13 +1,15 @@
 # T23 — user-filename-mode: base32 on-disk basename, raw REMOTE_USER.
+# run-5 F1: the basename is now namespace-discriminated as "b32.<enc>" so no
+# raw-mode username can alias it.
 # Proves contract criteria:
 #   - email-named user authenticates a valid TOTP -> 200
 #   - REMOTE_USER equals the raw email (whoami.cgi echoes $ENV{REMOTE_USER})
 #   - a session cookie from that login resumes -> 200
 #   - usernames containing '/' and '|' still -> 401 under base32 mode
 #
-# The fixture token file is on disk under its base32 basename
-# (conf/OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH) — the module maps
-# "t23email@example.org" -> base32 before opening it.
+# The fixture token file is on disk under its namespace-discriminated base32
+# basename (conf/b32.OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH) — the module maps
+# "t23email@example.org" -> base32 + "b32." prefix before opening it.
 
 use strict;
 use warnings FATAL => 'all';
@@ -23,7 +25,7 @@ use TOTP;
 plan tests => 7;
 
 my $user = 't23email@example.org';
-my $b32  = 'OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH';
+my $b32  = 'b32.OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH';
 my $url  = '/protected/filename/whoami.cgi';
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
@@ -53,13 +55,18 @@ ok $slash->code == 401, "username containing '/' -> 401 under base32";
 my $pipe = GET $url, username => 'evil|pipe', password => $code;
 ok $pipe->code == 401, "username containing '|' -> 401 under base32";
 
-# 4) State files are keyed by the base32 basename too, not the raw username.
-# A call site passing the wrong mode would still authenticate, so assert the
-# artefact: the code-reuse record written by the login above must exist under
-# the encoded name and MUST NOT exist under the raw email.
+# 4) State files are keyed by the namespace-discriminated base32 basename too,
+# not the raw username. A call site passing the wrong mode would still
+# authenticate, so assert the artefact: the code-reuse record written by the
+# login above must exist under the discriminated name (in the dedicated
+# state-b32 dir this section configures) and MUST NOT exist under the raw
+# email.
 my $cfg   = Apache::Test::config();
-my $state = $cfg->{vars}->{t_state} // dirname(__FILE__) . '/state';
-my $codes = File::Spec->catfile($state, "$b32.codes");
-my $raw   = File::Spec->catfile($state, "$user.codes");
+my $here2 = dirname(__FILE__);
+my $state = $cfg->{vars}->{t_state} // "$here2/state";
+my $sdir  = "$here2/state-b32";
+my $codes = File::Spec->catfile($sdir, "$b32.codes");
+my $raw   = File::Spec->catfile($sdir, "$user.codes");
+my $raw_oldstate = File::Spec->catfile($state, $user . '.codes');
 ok((-e $codes && !-e $raw),
    "state files land under the base32 basename ($b32.codes), not the raw username");
