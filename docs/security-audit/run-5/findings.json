@@ -1,0 +1,775 @@
+[
+  {
+    "verdict": "confirmed",
+    "title": "Cross-mode user-file aliasing: raw-mode username equal to another user's base32 basename resolves to the same token and state files",
+    "description": "TOTPAuthUserFilenameMode is per-directory (OR_AUTHCFG, no dir merger at mod_authn_totp.c:1563) while TOTPAuthTokenDir/TOTPAuthStateDir are arbitrary shared paths. In raw mode totp_user_filename returns the username verbatim; the raw alphabet [A-Za-z0-9] (cap 192) is a strict superset of the base32 output alphabet [A-Z2-7], so every base32-mode username of up to 120 raw bytes (whose encoding is at most 192 chars) has a valid raw-mode alias that opens the byte-identical token file and writes the byte-identical .codes/.logins/.lock/.scratch-consumed state files. Repro vector from the repo's own fixture: base32(\"t23email@example.org\") = OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH (test/integration/conf/OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH); a raw-mode request with username OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH resolves to that exact file. Mechanically verified with the real totp_core.c via a standalone APR harness: 120/120 enumerated base32-mode usernames each have a raw-mode alias producing byte-identical token + all four state paths; within-mode base32 stays injective (the design's stated safety property) — the aliasing is strictly cross-mode. Live-proven end-to-end on the repo's integration httpd (port 18080): (A) alias request with a wrong code in the raw /protected/ section returns 401 but appends to the victim's .logins rate-limit file (grew 8->16 bytes) because check_rate_limit (mod_authn_totp.c:1198) runs before the code comparison (:1214) and its helper always appends — repeat requests lock the victim out under a different logged principal; (B) alias request with a valid code for the victim's secret in /protected/reuseoff/ returns HTTP 200 with the grant logged as 'access granted for user \"OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH\"' — the alias identity burns the victim's disallow-reuse .codes entries, consumes the victim's scratch codes via the shared .scratch-consumed file, and counts against the victim's rate-limit budget. Bounded impact (honest): the attacker never obtains r->user = the victim's name, and a grant still requires a code valid for the victim's secret, so the credential boundary itself is not defeated — the delta over pre-existing design is (a) two distinct principals silently sharing one credential file and state namespace in a topology the project itself runs in CI (test/integration/conf/extra.conf.in:341-358 mixes base32 /protected/filename with raw sections over the SAME @serverroot@/conf + @serverroot@/state), (b) audit/attribution break — grants and state writes against the victim's credential file are logged under an unrelated principal, (c) per-Directory policy (e.g. TOTPAuthDisallowReuse off in the raw section) applies to the victim's shared state through a name the victim never uses. In second-factor raw sections the AND-walk additionally requires an htpasswd entry under the alias name — a partial mitigator for MFA sections only.",
+    "root_cause": "totp_user_filename in totp_core.c does not namespace the two filename modes (raw passthrough at :116-117 shares the basename space with base32-encoded names), allowing a raw-mode username that spells another user's base32 basename to resolve to that user's token and state files when directories with different modes share tokenDir/stateDir.",
+    "intended_behavior": "TOTPAuthUserFilenameMode base32 should let email-style usernames authenticate while keeping per-user files unambiguous: distinct usernames must always map to distinct token and state files. The design plan (docs/ristretto/plans/archived/user-filename-mode.md:87,92) notes 'a raw-shaped name is itself valid base32 input' and delegates mixed-mode consistency to the operator, but no warning exists and the repo's own test configuration mixes modes over shared dirs.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "mod_authn_totp.c",
+        "line": 1159,
+        "scope": "authn_totp_check_password",
+        "description": "Basic-auth request in a RAW-mode Directory with username OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH (alnum, 32 chars, within the 192 cap) passes is_valid_username_pure(user, TOTP_FILENAME_RAW)."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 329,
+        "scope": "read_user_config",
+        "description": "Builds the config path via totp_user_filepath(tokenDir, TOTP_SUFFIX_TOKEN, user, RAW) — raw passthrough."
+      },
+      {
+        "kind": "propagation",
+        "file": "totp_core.c",
+        "line": 111,
+        "scope": "totp_user_filename",
+        "description": "Raw mode returns the username verbatim (:116-117). The alias string is byte-identical to the base32 encoding of the victim's username, so the path equals the victim's token file path."
+      },
+      {
+        "kind": "propagation",
+        "file": "totp_core.c",
+        "line": 373,
+        "scope": "read_user_config_pure",
+        "description": "apr_file_open succeeds on the victim's token file — the alias request reads the victim's shared secret, WINDOW_SIZE, RATE_LIMIT and scratch codes."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1198,
+        "scope": "authn_totp_check_password",
+        "description": "check_rate_limit runs BEFORE the code comparison (:1214) and its helper always appends the attempt to <stateDir>/<base32(victim)>.logins — the victim's rate-limit file (observed growing 8->16 bytes live on a failed alias attempt)."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 776,
+        "scope": "check_rate_limit",
+        "description": "state_file_paths resolves the .logins path from the same basename — byte-identical to the victim's file in every mode."
+      },
+      {
+        "kind": "sink",
+        "file": "mod_authn_totp.c",
+        "line": 1214,
+        "scope": "authn_totp_check_password",
+        "description": "With a valid code for the victim's secret, totp_code == user_code matches and the request is granted as the ALIAS identity while writing the victim's .codes (disallow-reuse burn), .scratch-consumed and .logins state — one credential file, two principals, grants logged under the wrong name (live: HTTP 200 in /protected/reuseoff/, error log 'access granted for user \"OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH\"')."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "At least one raw-mode and one base32-mode section sharing the same TOTPAuthTokenDir and/or TOTPAuthStateDir — the repo's own integration config (extra.conf.in:341-358) and any staged per-Directory raw->base32 migration produce exactly this topology."
+      },
+      {
+        "kind": "authentication_level",
+        "description": "Remote, unauthenticated for the lockout/state-poisoning variant (any wrong-code request under the alias writes the victim's .logins); for the grant variant a code valid for the victim's secret is still required (observed/derived)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Remote client of a raw-mode section that shares tokenDir/stateDir with a base32-mode section; victim is a base32-mode user with an email-style username (e.g. t23email@example.org, token file OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH).",
+      "payloads": [
+        "Authorization: Basic base64(\"OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH:000001\") — wrong-code alias request (lockout/state-poisoning)",
+        "Authorization: Basic base64(\"OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH:<valid-code-for-victim-secret>\") — cross-identity grant in any raw-mode section (verified live in /protected/reuseoff/)"
+      ],
+      "instructions": [
+        "Compute the victim's base32 basename: base32(\"t23email@example.org\") = OQZDGZLNMFUWYQDFPBQW24DMMUXG64TH (any client can compute this — the username is public identity data and base32 is deterministic).",
+        "Confirm the raw-mode section shares tokenDir/stateDir with the victim's base32-mode section (the repo's own CI config does).",
+        "Send repeated alias requests with any 6-digit code to the raw section: each 401 still appends to the victim's .logins (check_rate_limit at :1198 precedes the code check), locking the victim out under a different logged principal.",
+        "With a valid code for the victim's secret (captured via shoulder-surf/phishing), send the alias request to a raw-mode section with TOTPAuthDisallowReuse off (e.g. /protected/reuseoff/): HTTP 200, session minted as the alias identity; the victim's .codes/.scratch-consumed state is consumed through a principal the victim never uses.",
+        "Audit trail shows grants and state writes against the victim's credential file under the unrelated alias name — attribution broken."
+      ],
+      "expected_result": "401 responses that still grow the victim's .logins file (lockout), and HTTP 200 grants under the alias identity using the victim's credential file — one file set, two principals. All steps reproduced live on the integration harness server; the full IT suite stayed green with attack traffic interleaved."
+    },
+    "remediation": {
+      "strategy": "Namespace-separate the two modes so no raw username can collide with a base32-encoded name: write base32-mode files with a discriminator prefix (e.g. b32.<encoding>), or at minimum emit a configtest/startup warning when two sections with different TOTPAuthUserFilenameMode register the same tokenDir/stateDir (the parse-time stateDir registry from the sweep feature is a ready-made hook for the stateDir half). Document the mixed-mode hazard in the README migration section.",
+      "code_changes": [
+        {
+          "file_name": "totp_core.c",
+          "fixed_code": "const char *\ntotp_user_filename(apr_pool_t *pool, const char *username,\n                   totp_filename_mode mode)\n{\n    if (!is_valid_username_pure(username, mode))\n        return NULL;\n    if (mode == TOTP_FILENAME_RAW)\n        return apr_pstrdup(pool, username);\n    /* namespace discriminator: no raw-mode username (alnum-only, no dots)\n     * can ever equal a 'b32.'-prefixed basename. */\n    return apr_pstrcat(pool, \"b32.\",\n                       apr_pencode_base32_binary(pool,\n                                                 (const unsigned char *) username,\n                                                 (apr_ssize_t) strlen(username),\n                                                 APR_ENCODE_NOPADDING, NULL),\n                       NULL);\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires a mixed-mode-over-shared-dirs topology — uncommon, but exactly what the repo's own CI config runs and what any staged per-Directory migration produces mid-flight; the alias name is trivially computable from the victim's public username."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Cross-principal state writes and audit-attribution break are live-proven; the credential boundary itself is NOT defeated (a grant still needs a valid victim code, and the attacker is never granted as the victim's name) — real but limited consequences, hence MEDIUM rather than HIGH."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Mechanism proven by construction (raw passthrough code, superset alphabets), 120/120 systematic alias enumeration through the real totp_core.c, and a live end-to-end run on the integration httpd (401 + .logins growth; 200 grant in /protected/reuseoff/ with the victim's code; state files byte-shared). Bounded-impact caveats traced in code (grant requires victim's code; r->user stays the alias; MFA sections additionally need an htpasswd alias entry)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Provisioning script symlink-unsafe file operations + no validation of pre-existing users dir (secret exfiltration, attacker-controlled token file)",
+    "description": "provision-totp-user performs three file operations in the users dir on attacker-guessable names with symlink-following semantics, and the one gate that could keep attackers out of that dir (permission validation of a pre-existing users dir) is absent. (1) write_atomic (provision-totp-user.pl.in:220-236) opens \"$path.tmp.$$\" with plain open '>' — follows symlinks, no O_EXCL, PID-predictable name. An attacker with write access to the users dir who pre-plants users/<basename>.tmp.<pid> -> /attacker/drop causes a root run to write the full token content (fresh base32 secret + scratch codes) through the symlink (exfiltration), then chmod 0640 through it, then rename($tmp,$path) — rename moves the SYMLINK ITSELF, so the final token file IS the attacker's symlink and the module subsequently reads an attacker-controlled file. (2) The .bak path (:464-474): the `-e $bak` guard is FALSE for a DANGLING symlink, so the unlink is skipped and File::Copy::copy creates through the link — on --force the PREVIOUS secret is written to the attacker's path. (3) ensure_dir (:262-277) accepts any pre-existing users dir: 0777, group-writable, or itself a symlink to elsewhere — no permission/ownership/symlink check (all verified live). Dynamically reproduced end-to-end: final token file was lrwxrwxrwx <user> -> /tmp/.../pwned-target.txt and the attacker's file contained the generated secret YRT2BSAVOTHZXLRPH7ZBR77LWCU64RVH plus scratch codes; the .bak dangling-symlink variant exfiltrated the old secret Q66AS67ZSSANKWNXE3M6OBIEBL45PEMX. Default layout is safe: the script-created users dir is 0750 root:apache-group (group has r-x, not w), so exploitation requires operator deviation — a non-root run into an attacker-writable --users-dir (first-class supported mode; the script only warns 'not running as root; ownership left alone'), or a pre-existing loose/symlinked users dir, which ensure_dir silently accepts. In those configurations the outcome is HIGH-equivalent (secret theft + persistent attacker-controlled token file -> impersonation of the provisioned user).",
+    "root_cause": "write_atomic in cmake/provision-totp-user.pl.in does not use O_EXCL/create-only semantics or validate that the tmp/.bak/token paths are not symlinks (and ensure_dir does not validate the permissions or symlink status of a pre-existing users dir), allowing a local attacker with write access to the users dir to exfiltrate new and old secrets and to leave the token file as an attacker-controlled symlink.",
+    "intended_behavior": "A root-run provisioning tool must write secrets only into files it itself created: atomic write via a self-created exclusive tmp, backup to a self-created .bak, and a users dir that is root-owned, apache-group-readable, and not world/group-writable — refusing loudly when a pre-existing dir deviates.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 475,
+        "scope": "main",
+        "description": "Root run with --username <user>: write_atomic($token_path, token_content($secret, \\@scratch), 0640) — $secret is a fresh 20-byte /dev/urandom base32 secret plus any scratch codes; an attacker with users-dir write access pre-planted users/<basename>.tmp.$$ as a symlink to /attacker/drop."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 224,
+        "scope": "write_atomic",
+        "description": "open my $fh, '>', $tmp — plain truncate-open FOLLOWS the planted symlink; the secret content is written to the attacker's target (live: pwned-target.txt received the secret + scratch codes)."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 231,
+        "scope": "write_atomic",
+        "description": "chmod 0640, $tmp — chmods through the symlink to the attacker's file."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 233,
+        "scope": "write_atomic",
+        "description": "rename $tmp, $path — rename(2) operates on the link itself: the final token file users/<basename> IS the attacker's symlink (live: lrwxrwxrwx <user> -> /tmp/.../pwned-target.txt). The module later opens whatever that path resolves to (mod_authn_totp.c:329 read_user_config -> totp_core.c:373 apr_file_open), giving the attacker a persistent, attacker-known secret for the provisioned identity."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "Write access to the users dir by a non-root principal: a non-root operator run with --users-dir in an attacker-writable location (script-supported mode), or a pre-existing group-writable/0777/symlinked users dir, which ensure_dir (:262-277) accepts silently. The script-created default (/var/lib/totp/users, 0750 root:apache-group) is NOT writable by non-root — exploitation requires operator deviation from that layout."
+      },
+      {
+        "kind": "authentication_level",
+        "description": "Local unprivileged user with write access to the users dir (per above) plus the ability to predict or spray the script PID ($$ in the tmp name) for variant (1); variants (2) .bak dangling symlink and (3) dir takeover need only dir write access, no PID guess."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Local unprivileged user on the host where an operator runs provision-totp-user (as root or as a user whose --users-dir the attacker can write). Wants the victim's TOTP secret or persistent control of the victim's token file.",
+      "payloads": [
+        "ln -s /attacker/drop users/<basename>.tmp.<pid>  (predict/spray PIDs, or use a non-root run into attacker-writable dir)",
+        "ln -s /attacker/bak-pwned users/<basename>.bak  (dangling symlink: -e is false, unlink skipped, copy writes through)",
+        "Pre-existing users dir: chmod 0777 users (or users -> /elsewhere symlink) — ensure_dir accepts both silently"
+      ],
+      "instructions": [
+        "Obtain users-dir write access via one of: operator runs the script non-root with --users-dir in an attacker-writable path; users dir pre-exists group-writable or 0777; users dir is a symlink to an attacker-influenced location (ensure_dir performs no check).",
+        "Plant users/<basename>.tmp.<pid> -> /attacker/drop (PID spray makes this cheap with dir write access).",
+        "Operator provisions the victim: write_atomic writes the fresh secret + scratch codes THROUGH the symlink (exfiltration), then rename moves the symlink itself onto the token path — the victim's token file is now attacker-controlled.",
+        "For old-secret exfiltration on --force: plant users/<basename>.bak as a DANGLING symlink; -e returns false, unlink is skipped, copy() creates through the link and writes the previous secret to the attacker's path.",
+        "Read /attacker/drop: full base32 secret + scratch codes for the just-provisioned user; import into any TOTP app and authenticate as the victim indefinitely, or keep the symlink in place and rotate the secret at will."
+      ],
+      "expected_result": "Attacker's file contains the provisioned user's secret and scratch codes (reproduced live: YRT2BSAVOTHZXLRPH7ZBR77LWCU64RVH + scratch codes in the symlink target); the final token file is lrwxrwxrwx to the attacker's path; on --force with a dangling .bak symlink the previous secret is exfiltrated (reproduced live)."
+    },
+    "remediation": {
+      "strategy": "Create every file the script writes with exclusive semantics and refuse symlinked/loose pre-existing dirs: sysopen O_WRONLY|O_CREAT|O_EXCL for the tmp (fresh /dev/urandom suffix on EEXIST, not PID), refuse when the tmp/.bak/token path is a symlink (-l), and have ensure_dir verify a pre-existing users dir is not a symlink, is owned by root (or the running user), is group-owned by the apache group, and has no group/world write bits — refusing otherwise.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "sub write_atomic {\n    my ($path, $content, $mode) = @_;\n    use Fcntl qw(O_WRONLY O_CREAT O_EXCL);\n    my ($tmp, $fh);\n    my $tries = 0;\n    do {\n        # random suffix from the same CSPRNG as the secret — not $$\n        my $r = unpack('H*', read_urandom(8));\n        $tmp = \"$path.tmp.$r\";\n        $tries++;\n    } while (!sysopen($fh, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0640) && $tries < 10);\n    die_refused(\"cannot exclusively create tmp for $path: $!\") unless defined $fh;\n    $TEMP_FILES{$tmp} = 1;\n    binmode $fh;\n    print {$fh} $content or die_refused(\"cannot write $tmp: $!\");\n    close $fh or die_refused(\"cannot write $tmp: $!\");\n    chmod $mode, $tmp or die_refused(\"cannot chmod $tmp: $!\");\n    rename $tmp, $path or die_refused(\"cannot rename $tmp -> $path: $!\");\n    delete $TEMP_FILES{$tmp};\n}\n\n# In the --force backup block, refuse symlinked targets:\n#   die_refused(\"$token_path.bak is a symlink; refusing\") if -l $bak;\n#   die_refused(\"$token_path is a symlink; refusing\")   if -l $token_path;\n\n# In ensure_dir, when the dir pre-exists, verify instead of returning silently:\n#   return 0 only after: not -l $path; owner is root (or $>); group is APACHE_GROUP_CFG;\n#   no group/world write bits; otherwise die_refused(\"$path exists with unsafe ownership/permissions\")."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "Requires a local attacker with users-dir write access, which the script's own default layout (0750 root:apache-group) prevents — reachable via documented non-root runs into attacker-writable dirs or pre-existing loose/symlinked dirs that ensure_dir accepts without any check (both reproduced)."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Complete compromise of the provisioned account in reachable configurations: fresh secret + scratch codes exfiltrated (permanent, secret does not rotate) AND the token file becomes a persistent attacker-controlled symlink — the attacker sets and knows the credential."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "All three sinks reproduced live with the instantiated script (tmp symlink -> secret in attacker file + token file becomes symlink; dangling .bak -> old secret written through; 0777/symlinked pre-existing dirs accepted silently). Perl/Unix semantics (open '>' follows symlinks; rename moves the link; -e false on dangling symlink) independently re-verified. Default-layout safety verified by permission analysis (group r-x only)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "QR PNG world-readable umask window before chmod (shared secret embedded in image)",
+    "description": "provision-totp-user --qr-out PATH runs system('qrencode','-t','PNG','-o',PATH,$uri) where $uri is the otpauth URI containing the raw base32 shared secret (provision-totp-user.pl.in:486-498). qrencode creates the PNG under the process umask — observed mode 0644 while the script is running — and the restrictive chmod 0640 happens only AFTER qrencode exits (:494). The code comment at :491-493 acknowledges exactly this hazard ('qrencode creates it with the process umask (commonly 0644), which would let any local user read the shared secret and clone the authenticator. Tighten before chown.') but the fix (chmod after exit) leaves the create->chmod window open. An unprivileged local user with an inotify watcher (IN_CREATE/IN_CLOSE_WRITE) on a world-traversable directory — e.g. the operator choosing --qr-out /tmp/qr.png — opens the PNG inside the window, decodes the QR, and clones the shared secret. Observed live: mode 0644 mid-window, 0640 after; the PNG decodes to otpauth://totp/...?secret=<SECRET>.",
+    "root_cause": "The qr-out block in cmake/provision-totp-user.pl.in does not pre-create the output file with restrictive permissions before invoking qrencode (chmod 0640 runs only after the child exits), allowing a world-readable window between qrencode's umask-based file creation and the chmod during which any local user can read the shared secret embedded in the PNG.",
+    "intended_behavior": "The QR PNG encodes the provisioning secret for scanning by the operator; only the operator (and at most the apache group, like the token file itself) should ever be able to read it. The comment shows the intent was exactly that — the implementation just closes the window too late.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator runs provision-totp-user --username <user> --qr-out /tmp/qr.png; $uri is built from the fresh secret at :404."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 489,
+        "scope": "main",
+        "description": "system($qr,'-t','PNG','-o',$opt{'qr-out'},$uri) — qrencode creates /tmp/qr.png under the process umask; observed mode 0644 while the child runs. The PNG content encodes the full otpauth URI including secret=<SECRET>."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 490,
+        "scope": "main",
+        "description": "system returns only after qrencode exits — the world-readable window spans the child's entire runtime (create -> encode -> close -> exit)."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 494,
+        "scope": "main",
+        "description": "chmod 0640, $opt{'qr-out'} — executed after the window; a local attacker's inotify watcher already opened and copied the PNG inside the window and decoded the shared secret (observed 0644 mid-run in dynamic reproduction)."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "Operator uses --qr-out with a path in a directory traversable/readable by untrusted local users (e.g. /tmp, world-readable home dirs); default umask 022 yields 0644."
+      },
+      {
+        "kind": "authentication_level",
+        "description": "Local unprivileged user able to watch the chosen directory (inotify IN_CREATE/IN_CLOSE_WRITE) and race the ms-scale create->chmod window."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Local unprivileged user on the provisioning host who wants the victim's TOTP secret without touching the token file.",
+      "payloads": [
+        "inotifywait -m -e create,close_write /tmp --format '%w%f' | while read f; do cp \"$f\" /attacker/ 2>/dev/null; done  (or an open+read loop racing the window)",
+        "zbarimg /attacker/qr.png  # decodes otpauth://...?secret=<SECRET>"
+      ],
+      "instructions": [
+        "Run an inotify watcher on the directory the operator uses for --qr-out (observed usage pattern: /tmp or similar scratch dirs).",
+        "When the PNG appears (IN_CREATE / IN_CLOSE_WRITE), open and copy it before the script's chmod 0640 executes — the window is the child process's runtime, comfortably raceable with a watcher.",
+        "Decode the QR (zbarimg/zxing): the payload is the otpauth URI with the raw base32 secret.",
+        "Import the secret into any authenticator; generate valid TOTP codes for the victim indefinitely (secret does not rotate)."
+      ],
+      "expected_result": "Attacker holds a copy of the QR PNG captured at mode 0644 (observed live) and decodes the victim's shared secret; the script's own log/output shows the final file at 0640, leaving no trace of the mid-window 0644 state."
+    },
+    "remediation": {
+      "strategy": "Pre-create the destination with restrictive permissions so qrencode only truncates an already-locked file: sysopen the path O_WRONLY|O_CREAT|O_EXCL with mode 0640 (or 0600) BEFORE invoking qrencode, then let qrencode write into it; alternatively wrap the system call with umask(0027) so the child cannot create group/world-readable files. Both close the window entirely.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "if (defined $opt{'qr-out'}) {\n    my $qr = which('qrencode')\n        // die_refused(\"--qr-out needs qrencode in PATH\");\n    use Fcntl qw(O_WRONLY O_CREAT O_EXCL);\n    # Pre-create with restrictive mode: qrencode then truncates an\n    # already-0640 file; no world-readable window can exist.\n    sysopen(my $pre, $opt{'qr-out'}, O_WRONLY | O_CREAT | O_EXCL, 0640)\n        or die_refused(\"cannot exclusively create $opt{'qr-out'}: $!\");\n    close $pre;\n    my $old = umask 0027;   # belt-and-braces for the child\n    my $rc = system($qr, '-t', 'PNG', '-o', $opt{'qr-out'}, $uri);\n    umask $old;\n    $rc == 0 or die_refused(\"qrencode could not write $opt{'qr-out'}\");\n    chmod 0640, $opt{'qr-out'}\n        or die_refused(\"could not restrict permissions on $opt{'qr-out'}\");\n    apply_owner($opt{'qr-out'}, 'root', APACHE_GROUP_CFG);\n    note_nonroot_owner();\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires the operator to choose --qr-out in a location untrusted local users can watch (opt-in flag, operator-chosen path) AND a local attacker running a watcher racing a ms-scale window — specific but entirely realistic on multi-user hosts (/tmp usage)."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Direct disclosure of the TOTP shared secret — permanent silent account takeover capability (the secret does not rotate; the attacker never needs to log in themselves)."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Window observed live: mode 0644 while the script runs, 0640 after exit; umask semantics of the qrencode child and the post-exit chmod ordering are direct from the code (:489-495); the inotify race is standard local-attacker technique."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "--dry-run echoes the operator-supplied secret in the printed otpauth URI",
+    "description": "provision-totp-user gates its dry-run output on secrecy for generated values (scratch_text/password_text are only printed when !$dry_run, provision-totp-user.pl.in:448-449) but builds the otpauth URI from $plan_secret = the PROVIDED --secret value when one is given (:402-404) and prints the URI unconditionally in print_plan (:316). Live-reproduced: './provision.pl --dry-run --username alice --secret GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --scratch 3 --htpasswd' prints 'otpauth uri : otpauth://totp/mod_authn_totp%3Aalice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&...' while correctly hiding the would-be-generated scratch codes and password. The secret lands in stdout/terminal scrollback/piped logs/CI transcripts in the exact mode operators use to preview a provisioning run — defeating the script's own demonstrated dry-run secrecy policy.",
+    "root_cause": "print_plan in cmake/provision-totp-user.pl.in does not redact the operator-supplied secret from the otpauth URI when --dry-run is active (the plan_secret at :402 uses the provided --secret verbatim), allowing the secret to be echoed to stdout/terminal logs in preview mode.",
+    "intended_behavior": "Dry-run exists to preview the resolved plan safely; the script itself treats generated scratch codes and passwords as print-suppressed under --dry-run (:448-449) — the provided secret should follow the same policy (placeholder, as used for generated secrets).",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator runs with --dry-run --secret <B32> (previewing a provisioning run that will reuse a chosen secret)."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 402,
+        "scope": "main",
+        "description": "$plan_secret = defined $secret ? $secret : '<generated:20 random bytes>' — a provided secret is used verbatim in the plan; only GENERATED secrets get the placeholder."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 404,
+        "scope": "main",
+        "description": "otpauth_uri($issuer, $opt{username}, $plan_secret) embeds the real secret in the URI query string."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 316,
+        "scope": "print_plan",
+        "description": "printf 'otpauth uri : %s' — the URI containing the provided secret is printed unconditionally, including under --dry-run, while scratch/password lines are dry-run-gated (:448-449). Reproduced live: the secret appears in dry-run stdout."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "user_interaction",
+        "description": "Operator passes --secret (a real base32 secret intended for the account) together with --dry-run, and the stdout goes somewhere persistent (terminal scrollback, piped log, CI transcript, shared screen)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Anyone who can later read the operator's terminal scrollback, session logs, CI output, or shared-screen recording of a dry-run preview (or a shoulder-surfer during the preview).",
+      "payloads": [
+        "./provision-totp-user --dry-run --username alice --secret GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --scratch 3 --htpasswd"
+      ],
+      "instructions": [
+        "Operator previews the provisioning: --dry-run --secret <real-secret>.",
+        "Script prints the plan; the 'otpauth uri' line contains secret=<real-secret> verbatim (reproduced) while scratch/password lines are correctly suppressed.",
+        "Secret persists in scrollback/logs; anyone reading them clones the authenticator."
+      ],
+      "expected_result": "Dry-run stdout contains the full provided secret inside the otpauth URI (observed live), inconsistent with the script's own gating of scratch codes and password under dry-run."
+    },
+    "remediation": {
+      "strategy": "Apply the same dry-run gating to the secret inside the URI: use the '<generated...>'-style placeholder for ANY secret under --dry-run, or redact the secret query parameter in the printed URI.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "my $plan_secret = $dry_run ? '<redacted under --dry-run>'\n                 : (defined $secret ? $secret : '<generated:20 random bytes>');\nmy $uri = otpauth_uri($issuer, $opt{username}, $plan_secret);"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires an operator to pass a real secret to --dry-run AND stdout to land somewhere an adversary can read; the same terminal shows the real URI on live runs anyway — the delta is that dry-run is the mode operators assume is safe."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Direct disclosure of a TOTP shared secret (permanent account-clone capability) into logs/scrollback where it would not otherwise appear."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Reproduced live with the instantiated script; the gating inconsistency is directly visible in the code (:402-404 vs :448-449)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Secrets on argv (--secret, generated htpasswd password) and PATH-resolved helper execution by root",
+    "description": "Two argv-exposure paths and one PATH-trust path. (1) --secret B32 is carried in the script's argv for its whole runtime (GetOptions, provision-totp-user.pl.in:327-332) — visible in /proc/<pid>/cmdline to other local users on stock distro kernels (this sandbox masks cross-user cmdline, stock kernels register it S_IRUGO; 'ps aux' shows other users' args on standard distros). (2) run_htpasswd (:289-301) invokes system($bin,'-b',$path,$user,$password) — the generated 16-char second-factor password sits in htpasswd's argv; observed live via ps during a run ('fakebin/htpasswd -b .../htpasswd psuser ntYaTcb92ruvZEQT'). (3) which() (:279-287) resolves htpasswd/qrencode from $ENV{PATH} and the script executes them as root — a root run with an attacker-writable dir in root's PATH yields arbitrary code execution as root with the secret as argv (demonstrated with a planted fake qrencode receiving the full otpauth URI). Debian/RHEL/SUSE default root PATHs contain no world-writable dirs, so (3) is a hardening note; (1)/(2) are transient but standard ps-race exposure of live credentials.",
+    "root_cause": "run_htpasswd in cmake/provision-totp-user.pl.in does not pass the password via stdin (htpasswd -b takes it on argv) and the script does not avoid carrying --secret in its own argv, allowing transient /proc-based disclosure of live credentials to other local users.",
+    "intended_behavior": "Provisioning credentials should never be observable by other processes: htpasswd supports reading the password from stdin (-i); the --secret option could be accepted from stdin/a file descriptor instead of argv.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator runs with --secret <B32> (or --htpasswd, which generates a password); the secret remains in @ARGV/the process cmdline for the whole run."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 296,
+        "scope": "run_htpasswd",
+        "description": "system($bin, @args, $path, $user, $password) — list form (no shell), but the plaintext password is materialized in htpasswd's argv for the child's lifetime."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 296,
+        "scope": "run_htpasswd",
+        "description": "Other local users read /proc/<pid>/cmdline (S_IRUGO on stock kernels) or ps output during the window: observed live 'htpasswd -b .../htpasswd psuser ntYaTcb92ruvZEQT' — plaintext password disclosed; same class for --secret in the script's own argv."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "environmental_dependency",
+        "description": "Multi-user host with stock kernel /proc cmdline readability (S_IRUGO) or shared ps visibility; window = the child's runtime (htpasswd) / the whole script run (--secret)."
+      },
+      {
+        "kind": "user_interaction",
+        "description": "Operator uses --secret or --htpasswd (both common flows); the PATH-trust escalation additionally needs an attacker-writable directory in ROOT's PATH (not default distro layouts — hardening class)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Local unprivileged user polling ps//proc on a multi-user host during provisioning runs.",
+      "payloads": [
+        "while true; do ps -eo args | grep -E 'provision-totp-user|htpasswd -b'; done",
+        "cat /proc/$(pgrep -f 'htpasswd -b')/cmdline | tr '\\0' ' '"
+      ],
+      "instructions": [
+        "Run a tight ps//proc poll loop during expected provisioning windows (operator scripts, cron, CI).",
+        "Capture the htpasswd -b line: password is the last argv element (reproduced live with a fake htpasswd).",
+        "Capture provision-totp-user's own argv when --secret is used: the base32 secret is a plain argv token.",
+        "Use the captured password (second factor) and/or secret (TOTP factor) against the protected endpoint."
+      ],
+      "expected_result": "Plaintext second-factor password (observed live: ntYaTcb92ruvZEQT on a fake htpasswd's argv) and/or the base32 TOTP secret captured from process listings during the run."
+    },
+    "remediation": {
+      "strategy": "Never put credentials on argv: use htpasswd's stdin mode (printf '%s\\n' $password | htpasswd -i ...) or the prompt forms via IPC::Open2; document/accept --secret on argv or add --secret-file/stdin. For PATH: resolve helpers from fixed distro locations (/usr/bin, /usr/sbin) with an explicit override flag rather than $ENV{PATH}.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "sub run_htpasswd {\n    my ($path, $user, $password) = @_;\n    my $bin = which('htpasswd');\n    die_refused(\"the --htpasswd step needs htpasswd in PATH (install apache2-utils)\")\n        unless defined $bin;\n    my @args = (-e $path) ? ('-i') : ('-i', '-c');\n    # -i: read the password from STDIN — never on argv\n    use IPC::Open2;\n    my $pid = open2(my $out, my $in, $bin, @args, $path, $user);\n    print {$in} \"$password\\n$password\\n\";\n    close $in;\n    waitpid($pid, 0);\n    die_refused(\"htpasswd failed for $user\") if $? != 0;\n    chmod 0640, $path or die_refused(\"cannot chmod $path: $!\");\n    apply_owner($path, 'root', APACHE_GROUP_CFG);\n    note_nonroot_owner();\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires a local multi-user context plus catching a transient window; --secret/--htpasswd are common flows but the disclosure is racy and momentary."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Captured password = second factor; captured --secret = full TOTP clone; the PATH-trust variant (root PATH containing attacker-writable dir) would be root code execution but is not a default-distro configuration."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Password-on-argv observed live via ps during a scripted run; --secret-in-argv is structural (GetOptions keeps argv); htpasswd -b semantics documented; /proc cmdline cross-user readability noted as stock-kernel behavior (sandboxed here, stated with that caveat)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "D10 transactionality broken: token written before detectable helper failures; SIGKILL leaves secret-bearing .tmp.<pid> debris never swept",
+    "description": "The script claims 'a run that is going to fail must leave the filesystem untouched (D10)' (:455-456) but detectable failure conditions are checked only AFTER the token file is written: which('htpasswd') is consulted inside run_htpasswd (:291-293), called at :479 — after write_atomic at :475; qrencode absence for --qr-out is detected at :487-488, also after the write. Live-reproduced: a run with --htpasswd and no htpasswd in PATH exits 2 AFTER writing the token file (half-provisioned user: token exists, htpasswd entry missing, generated password printed then never stored). Additionally, the END { unlink } cleanup (:238) cannot run on SIGKILL: a kill -9 landing in the open->rename window (caught on try 13 of 40 in dynamic testing) leaves users/<basename>.tmp.<pid> containing the secret and scratch codes on disk permanently — the state-dir sweep only covers stateDir patterns (.codes./.logins.), never the users dir, so this debris accumulates and is never reaped.",
+    "root_cause": "The provisioning main flow in cmake/provision-totp-user.pl.in does not pre-validate helper availability (htpasswd/qrencode in PATH) before writing the token file, and write_atomic's tmp cleanup relies solely on an END block that cannot run on SIGKILL, allowing half-provisioned state and persistent secret-bearing tmp debris in the users dir.",
+    "intended_behavior": "D10 as documented: refuse before creating anything — all detectable failure conditions (missing helpers, unwritable dirs) checked up front; and tmp files containing secrets removed on any exit path including signals.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator runs with --htpasswd on a host without htpasswd in PATH (or --qr-out without qrencode) — both conditions are detectable before any write."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 475,
+        "scope": "main",
+        "description": "write_atomic($token_path, ...) writes the token file FIRST (secret + scratch codes on disk, 0640)."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 479,
+        "scope": "main",
+        "description": "Only now is run_htpasswd invoked; the generated password was already printed to stdout in the plan."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 292,
+        "scope": "run_htpasswd",
+        "description": "die_refused('the --htpasswd step needs htpasswd in PATH') — exit 2 with the token file already written (half-provisioned: reproduced live). Companion sink: SIGKILL during write_atomic's open->rename window leaves users/<basename>.tmp.<pid> with the secret on disk (reproduced: 77-byte debris file containing secret + RATE_LIMIT + scratch code), and no sweep ever covers the users dir."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "environmental_dependency",
+        "description": "Missing helper binaries (htpasswd/qrencode) in PATH — the standard failure the D10 comment promises to catch before touching the filesystem; or a SIGKILL (OOM killer, operator, crash) landing in the ms-scale write window."
+      },
+      {
+        "kind": "system_configuration",
+        "description": "Half-provisioning matters most in second-factor deployments (module AND-walks htpasswd): token present + htpasswd entry missing = user fails auth in a confusing way; in TOTP-only deployments the exit-2 run is silently fully provisioned despite the error."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Not an attack per se — operator-adjacent robustness/secret-hygiene defect; the beneficiary is any local user who later reads the unswept secret-bearing .tmp.<pid> debris in the users dir (mode 0640 root:apache-group — apache-group readable, like the token file itself).",
+      "payloads": [
+        "PATH=/usr/bin:/bin ./provision-totp-user --username halfprov --htpasswd   (no htpasswd installed -> exit 2 after write)",
+        "kill -9 <pid> timed inside write_atomic's open->rename window (caught 1-in-40 tries live; the window also widens under I/O pressure)"
+      ],
+      "instructions": [
+        "Run with --htpasswd on a host lacking apache2-utils: script exits 2 AFTER writing users/halfprov (reproduced) — half-provisioned user, D10 promise broken.",
+        "Or kill -9 the script in the write window: users/<basename>.tmp.<pid> persists with the secret (reproduced: 77-byte file containing the base32 secret, RATE_LIMIT line and a scratch code).",
+        "The state-dir sweep (totp_sweep_match_orphan) matches only .codes./.logins. patterns in stateDir — users-dir debris is never reaped and accumulates."
+      ],
+      "expected_result": "exit=2 with users/halfprov present on disk (observed); persistent users/<basename>.tmp.<pid> secret debris after SIGKILL (observed)."
+    },
+    "remediation": {
+      "strategy": "Pre-validate every detectable precondition before the first write: resolve htpasswd/qrencode via which() during option processing (not lazily at use), refusing before ensure_dir/write_atomic; and make write_atomic's tmp removal signal-safe by installing SIGTERM/SIGINT/SIGHUP handlers (or using a 0600 temp dir) so the tmp cannot outlive the run. The rand-suffix tmp from the F2 fix also removes the PID-guessable debris name.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "# After option processing, before any filesystem change (D10 for real):\nmy $htpasswd_bin;\nif ($htpasswd) {\n    $htpasswd_bin = which('htpasswd');\n    die_refused(\"the --htpasswd step needs htpasswd in PATH (install apache2-utils)\")\n        unless defined $htpasswd_bin;\n}\nif (defined $opt{'qr-out'}) {\n    defined which('qrencode') or die_refused(\"--qr-out needs qrencode in PATH\");\n}\n# ... then ensure_dir/write_atomic/run_htpasswd($htpasswd_bin,...)\n\n# Signal-safe tmp cleanup:\n$SIG{$_} = sub { unlink $_ for keys %TEMP_FILES; exit 2 }\n    for qw(TERM INT HUP);"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Missing-helper and SIGKILL-in-window are both uncommon operator/environment events; the debris is apache-group-readable only (same as the token file)."
+      },
+      "impact": {
+        "score": "low",
+        "reason": "Half-provisioned state (fail-closed for the user, confusing) and persistent secret-bearing tmp files in the users dir — real but limited: no bypass, no world-readable exposure."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Both halves reproduced live: exit 2 with token written (no htpasswd in PATH), and SIGKILL debris captured on try 13/40 containing the secret; sweep match-set read directly (users dir not covered)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Mode-switch migration: consumed-scratch state is not migrated — already-consumed scratch codes become reusable",
+    "description": "Switching a deployment between raw and base32 filename modes requires the operator to rename every token and state file to the new basename (README.md:288+; no migration helper ships). The README documents that scratch codes must be reset on switch (one-time re-provisioning), but nothing enforces it, and the consumed-scratch ledger <stateDir>/<basename>.scratch-consumed is just another renamed-or-forgotten state file: an operator who renames token/.codes/.logins/.lock but leaves (or misses) the old-basename .scratch-consumed loses the consumption record — a scratch code that was already used becomes valid again in the new mode, silently. The module's scratch single-use is enforced solely by the .scratch-consumed file under the CURRENT mode's basename (mod_authn_totp.c:837 state_file_paths with TOTP_SUFFIX_SCRATCH_CONSUMED); an empty/missing file means cb_scratch_consumed finds no prior entry (res==0) and the code is accepted and re-consumed (totp_core.c:342-356). A captured, already-burned scratch code gains a second life across the migration window.",
+    "root_cause": "The migration procedure documented in README.md does not mechanistically carry or invalidate the per-user .scratch-consumed ledger on a filename-mode switch (and the module re-derives it solely from the current mode's basename), allowing an operator who misses the reset step to make already-consumed scratch codes reusable.",
+    "intended_behavior": "Scratch codes are one-time emergency credentials; their consumption must survive a filename-mode migration (either the ledger is renamed with the rest, or the codes are force-invalidated at switch time). The README does tell operators to reset scratch codes on switch — but it is a prose obligation with no probe, warning, or enforcement.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "mod_authn_totp.c",
+        "line": 1159,
+        "scope": "authn_totp_check_password",
+        "description": "Post-migration login attempt in the new-mode Directory with a scratch code that was already consumed before the switch (attacker captured it earlier and knows the migration happened)."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1250,
+        "scope": "authn_totp_check_password",
+        "description": "Scratch loop: totp_config->scratch_codes[i] == user_code matches — the token file (renamed by the operator) still lists the code; the code itself was never removed from the token on consumption."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 837,
+        "scope": "run_scratch_op",
+        "description": "state_file_paths builds <stateDir>/<new-basename>.scratch-consumed — the old-basename ledger with the prior consumption entry is orphaned/absent; the new file is empty or nonexistent."
+      },
+      {
+        "kind": "propagation",
+        "file": "totp_core.c",
+        "line": 342,
+        "scope": "cb_scratch_consumed",
+        "description": "No prior matching entry -> res stays 0 -> append decision true: the code is treated as newly consumed, not previously used."
+      },
+      {
+        "kind": "sink",
+        "file": "mod_authn_totp.c",
+        "line": 1264,
+        "scope": "authn_totp_check_password",
+        "description": "consume_scratch_code returns res==0 (newly consumed) -> AUTH_GRANTED: the already-burned scratch code authenticates a second time during/after the migration window."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "Deployment switches TOTPAuthUserFilenameMode (or per-Directory modes) and the operator performs the manual file renames without re-provisioning scratch codes — the README documents the reset requirement but nothing checks it."
+      },
+      {
+        "kind": "data_state",
+        "description": "Attacker holds a scratch code that was consumed BEFORE the switch (captured earlier via config leak/shoulder-surf/phishing); the old .scratch-consumed ledger is orphaned by the rename."
+      },
+      {
+        "kind": "timing_dependency",
+        "description": "The window spans from the mode switch until scratch codes are re-provisioned; a missed reset makes it permanent."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Holder of a previously-captured, already-used scratch code (the one-time property is the only thing that was supposed to stop them), waiting for or learning of a raw<->base32 migration.",
+      "payloads": [
+        "Authorization: Basic base64(\"<victim>:<previously-consumed-scratch-code>\") sent to a post-migration Directory"
+      ],
+      "instructions": [
+        "Capture a scratch code and observe/learn it gets consumed (or replay it once yourself — it fails the second time pre-migration, confirming it is burned).",
+        "Wait for the operator's mode migration (file renames to new basenames).",
+        "Replay the same scratch code in the new-mode Directory: run_scratch_op resolves the NEW basename's .scratch-consumed (empty/absent), cb_scratch_consumed sees no prior entry, the code is accepted and re-consumed.",
+        "AUTH_GRANTED — a one-time emergency credential spent twice across the migration."
+      ],
+      "expected_result": "A scratch code that was already consumed pre-migration authenticates successfully post-migration whenever the old consumption ledger was not carried over; the consumption then writes to the new ledger, blocking only subsequent replays."
+    },
+    "remediation": {
+      "strategy": "Make the migration mechanistic rather than prose: ship a migration helper that renames token + ALL state files including .scratch-consumed (and .lock), or have the provision script's --force flow regenerate scratch codes with a warning when the token file is being re-created under a different basename. At minimum, add a configtest-time warning that mode switches invalidate scratch-consumption state and all scratch codes must be re-issued.",
+      "code_changes": [
+        {
+          "file_name": "README.md",
+          "fixed_code": "### Switching filename modes (security-relevant)\n\nSwitching `TOTPAuthUserFilenameMode` renames every per-user file. The\n`<user>.scratch-consumed` ledger is part of that set: if it is not renamed\nalongside the token file, **every already-consumed scratch code becomes\nreusable**. After ANY mode switch you MUST re-issue (rotate) all scratch\ncodes — there is no probe that detects a missed reset:\n\n    # after renaming files to the new basenames:\n    provision-totp-user --username <user> --force --scratch 5   # re-issues codes, resets the ledger\n\nConsider removing scratch codes entirely during the migration window and\nre-issuing after."
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires the rare mode-switch event AND an operator missing the documented reset step AND an attacker holding a previously-consumed scratch code — three stacked uncommon conditions."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "A one-time emergency credential silently becomes two-time: full authentication grant for the victim account from a code the system had already burned."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Code path traced end-to-end (scratch acceptance keyed solely on current-mode-basename .scratch-consumed; consumption never removes the code from the token file); README documents the reset as prose obligation only; the migration procedure is manual file renames by the maintainer's own docs (no helper ships)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "gen_scratch modulo bias: 8-digit scratch codes drawn with unpack('N', urandom) % 100000000 are non-uniform (the unbiased-sampling fix covered only gen_password)",
+    "description": "Commit 42cdf39 ('fix(user-provision-script): unbiased password generation via rejection sampling') corrected gen_password (bytes >=248 rejected, 62x4=248, every symbol exactly 4 preimages — verified sound) but left gen_scratch drawing with a raw modulo: sprintf '%08d', unpack('N', read_urandom(4)) % 100000000 (provision-totp-user.pl.in:176). 2^32 = 4,294,967,296 and 2^32 mod 10^8 = 94,967,296, so values 0..94,967,295 have 43 preimages each (+0.117% over uniform) while values 94,967,296..99,999,999 have 42 each (-2.211%): 94.97% of the value space is over-weighted by ~2.4% relative. Empirically measured over 2x10^7 draws: P(value >= 94,967,296) = 0.049196 — fits the biased model (chi^2 84.9 on 99 dof, z=-0.39) and rejects uniform at z=-23.15; the script's own per-call code path re-sampled at 2x10^5 agrees (0.048765). Honest exploitability: the best single guess succeeds with p = 43/2^32 = 1.00117e-8 vs uniform 1e-8 — a 0.12% advantage. Scratch codes are verified online against the module, and every token file the script writes embeds \" RATE_LIMIT 5 300 plus the server-side rate-limit floor, so guessing is throttled regardless. Negligible as an attack advantage; reported as a distribution defect because it is exactly the class the branch's own fix commit set out to eliminate, and the one-line rejection-sampling fix mirrors gen_password.",
+    "root_cause": "gen_scratch in cmake/provision-totp-user.pl.in does not use rejection sampling for the 10^8 scratch-code space (raw % 100000000 on a 32-bit word whose range is not a multiple of 10^8), allowing a measurable modulo bias: values below 94,967,296 are over-weighted by 2.4% relative.",
+    "intended_behavior": "All security-value generators in the provisioning script should draw uniformly from their target space — the stated goal of commit 42cdf39 ('62 does not divide 256, so % 62 would over-weight...') applies identically to the scratch-code space, where 2^32 does not divide 10^8.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator provisions with --scratch N (0..10); N 8-digit scratch codes are generated as emergency one-time credentials."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 172,
+        "scope": "gen_scratch",
+        "description": "Loop until N unique codes; dedup via %seen (rejection on collision — sound)."
+      },
+      {
+        "kind": "sink",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 176,
+        "scope": "gen_scratch",
+        "description": "sprintf '%08d', unpack('N', read_urandom(4)) % 100000000 — the modulo draw: 2^32 mod 10^8 = 94,967,296 preimage surplus for the low 94.97% of the value space; measured over 2x10^7 draws the distribution matches the biased model and rejects uniform at 23 sigma. (gen_password at :183-199 was fixed by the same branch and is verified unbiased.)"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "data_state",
+        "description": "Any run with --scratch >= 1: every emitted scratch code is drawn from the biased distribution (no configuration avoids it)."
+      },
+      {
+        "kind": "authentication_level",
+        "description": "Exploitation (to the extent it exists) is by an online guesser of scratch codes; the measured best-guess advantage is only 0.12% and RATE_LIMIT 5 300 throttles guessing."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Online brute-forcer of 8-digit scratch codes (the distribution defect is measurable but the advantage is negligible — this is a distribution-correctness finding, not a practical attack).",
+      "payloads": [
+        "Guess only values < 94,967,296 (e.g. always 8-digit codes with a low leading digit): per-guess success 43/2^32 = 1.00117e-8 vs 1e-8 uniform",
+        "Empirical sampler: perl -e 'for (1..2e7){ $h++ if unpack(\"N\",<>)... }' style batched measurement reproduces P(high)=0.049196 vs uniform 0.050327"
+      ],
+      "instructions": [
+        "Observe a deployment provisioned with --scratch N: codes come from unpack('N',urandom(4)) % 1e8.",
+        "Prefer guesses in 0..94,967,295 (94.97% of space, 43/42 weight advantage).",
+        "Success probability per guess improves from 1.000e-8 to 1.0012e-8 — a 0.12% edge, further throttled by RATE_LIMIT 5 300 embedded in every script-provisioned token file.",
+        "Conclusion: distribution defect confirmed and measured; attack advantage negligible (do not inflate, do not bury)."
+      ],
+      "expected_result": "Measured frequency: values >= 94,967,296 occur at 4.92% instead of 5.03% (measured 2x10^7 draws, chi^2 84.9/99dof fits biased model); best-guess success improves 0.12% over uniform — statistically real, practically negligible."
+    },
+    "remediation": {
+      "strategy": "Apply the same rejection sampling as gen_password: accept only 32-bit words below the largest multiple of 10^8 that fits (4.2e9 = 42 x 10^8), i.e. reject words >= 4,200,000,000; every accepted word then maps to exactly 42 preimages per code value.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "sub gen_scratch {\n    my ($n) = @_;\n    my (@codes, %seen);\n    # Rejection sampling, mirroring gen_password: 2^32 is not a multiple\n    # of 1e8 (surplus 94,967,296), so a raw % 100000000 over-weights the\n    # low 94.97% of the space by ~2.4%. Accept only words < 4.2e9\n    # (42 * 1e8, the largest multiple of 1e8 below 2^32) -> exactly 42\n    # preimages per code value.\n    while (@codes < $n) {\n        my $w = unpack('N', read_urandom(4));\n        next if $w >= 4_200_000_000;\n        my $c = sprintf '%08d', $w % 100_000_000;\n        next if $seen{$c}++;\n        push @codes, $c;\n    }\n    return @codes;\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "informational",
+        "reason": "The bias is real and measured (23 sigma from uniform) but the exploit advantage is 0.12% on a 1e-8 base, and every script-provisioned token file carries RATE_LIMIT 5 300 plus the server-side rate-limit floor."
+      },
+      "impact": {
+        "score": "informational",
+        "reason": "No actionable attacker gain: a 0.12% per-guess improvement on online-throttled 8-digit guessing is noise. The finding is a distribution-correctness defect in a security-value generator — the exact class the branch's own fix commit (42cdf39) eliminated for gen_password."
+      },
+      "overall_severity": "informational"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Bias math independently re-derived (2^32 mod 1e8 = 94,967,296; 43 vs 42 preimages; +0.117%/-2.211%); measured over 2x10^7 batched draws plus 2x10^5 through the script's own per-call path, chi^2 84.9/99dof against the biased model; gen_password (the fixed generator) separately verified uniform (4x10^6 chars, chi^2 64.4/61dof) with exactly 4 byte preimages per symbol."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Script b32_valid accepts base32 pad counts the module's decoder rejects (fail-closed lockout only)",
+    "description": "provision-totp-user's --secret validator b32_valid (provision-totp-user.pl.in:111-121) accepts any pad count on a structurally valid core (regex \\A[A-Z2-7]+=*\\z with core length mod 8 in {0,2,4,5,7}), while the module decodes the token-file secret via apr_pdecode_base32(..., APR_ENCODE_NONE, ...) (totp_core.c:466), which — probed directly against the same APR call the module uses — accepts pad counts 0..6 and REJECTS 7..8. A --secret like 'AA=======' (7 pads) therefore passes the script's validation, is written to the token file, and then fails module-side decode on every authentication attempt: read_user_config_pure returns NULL and authn_totp_check_password returns AUTH_USER_NOT_FOUND (mod_authn_totp.c:1179-1184) — the provisioned user can never authenticate. Purely fail-closed; no bypass path exists because pads carry no bits (non-canonical pad counts 1..6 decode to the identical value on both sides — verified by APR probe), so there is no mis-decode-to-a-different-secret case.",
+    "root_cause": "b32_valid in cmake/provision-totp-user.pl.in does not cap the accepted padding count to match the module's decoder (apr_pdecode_base32 with APR_ENCODE_NONE rejects >=7 pads), allowing the script to provision a token file the module refuses to parse, locking the user out.",
+    "intended_behavior": "The provisioning script should accept exactly the secret grammar the module's decoder accepts, so every successfully provisioned user is authenticable; a divergence should be a loud refusal at provision time, not a silent per-user lockout at auth time.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 327,
+        "scope": "main",
+        "description": "Operator passes --secret 'AA=======' (structurally valid core 'AA', 7 pad chars)."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 111,
+        "scope": "b32_valid",
+        "description": "Regex [A-Z2-7]+=* passes; core length 2 mod 8 = 2 is in the accepted set; pad count is not capped — validation succeeds."
+      },
+      {
+        "kind": "propagation",
+        "file": "cmake/provision-totp-user.pl.in",
+        "line": 475,
+        "scope": "main",
+        "description": "write_atomic stores the padded secret as the token file's first line."
+      },
+      {
+        "kind": "sink",
+        "file": "totp_core.c",
+        "line": 466,
+        "scope": "read_user_config_pure",
+        "description": "apr_pdecode_base32(pool, token, strlen(token), APR_ENCODE_NONE, ...) fails on pad count 7 (probed against the exact APR call: accepts 0..6 pads, rejects 7..8) -> user_config stays NULL -> every auth attempt for this user returns AUTH_USER_NOT_FOUND — permanent silent lockout, error-log visible only as a decode/open failure."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "user_interaction",
+        "description": "Operator supplies a --secret with 7 or 8 trailing '=' characters (pathological hand-typed input; normal generator output is unpadded)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "No attacker — fail-closed divergence. The affected party is the provisioned user (locked out) and the operator (confusing auth failures traced only via the error log).",
+      "payloads": [
+        "./provision-totp-user --username lockme --secret AA=======",
+        "curl -u lockme:123456 https://target/protected/  # every attempt 401"
+      ],
+      "instructions": [
+        "Provision with the 7-pad secret: script accepts (b32_valid has no pad cap), token file written.",
+        "Every authentication attempt: module-side apr_pdecode_base32 rejects the pad count, config read fails, AUTH_USER_NOT_FOUND.",
+        "User permanently locked out until re-provisioned; error log carries the open/decode failure."
+      ],
+      "expected_result": "Provisioning succeeds silently; authentication never does (verified via APR probe of the exact decoder call for pad counts 0..8: only >=7 diverge)."
+    },
+    "remediation": {
+      "strategy": "Cap accepted padding in b32_valid at 6 (or normalize by stripping all '=' before writing, matching the module's NOPADDING-era expectations), so the script's accept set is exactly the decoder's.",
+      "code_changes": [
+        {
+          "file_name": "cmake/provision-totp-user.pl.in",
+          "fixed_code": "sub b32_valid {\n    my ($s) = @_;\n    return 0 unless defined $s && length $s;\n    use bytes;\n    return 0 unless $s =~ m{\\A([A-Z2-7]+)(={0,6})\\z};   # apr_pdecode_base32(APR_ENCODE_NONE) rejects 7+ pads\n    my $core = $1;\n    my $r = length($core) % 8;\n    return 0 unless $r == 0 || $r == 2 || $r == 4 || $r == 5 || $r == 7;\n    return 1;\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "informational",
+        "reason": "Requires a hand-crafted pathological --secret (7-8 pads); generated secrets are unpadded; normal operator flows never produce it."
+      },
+      "impact": {
+        "score": "informational",
+        "reason": "Fail-closed only: single-user lockout, error-log visible, no bypass (pads carry no bits — no mis-decode to a different secret is possible, verified by APR probe)."
+      },
+      "overall_severity": "informational"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Divergence established by probing the exact APR function the module calls (accept set enumerated for pad counts 0..8 per core length class); fail-closed sink traced through read_user_config_pure NULL return to AUTH_USER_NOT_FOUND; no-bit-carrying property of pads confirmed (non-canonical 1..6 pads decode identically on both sides)."
+    }
+  }
+]
