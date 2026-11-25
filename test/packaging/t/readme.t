@@ -19,7 +19,8 @@ use Test::More;
 
 # __FILE__ is RELATIVE under the Apache::Test harness — abs it first.
 my $repo = dirname(dirname(dirname(dirname(File::Spec->rel2abs(__FILE__)))));
-# Dynamic count (per-cookie-line tests + the pending-human SKIP) — no numeric plan.
+# Dynamic count (per-cookie-line tests + the live red pending-human
+# assertion) — no numeric plan.
 
 sub slurp { my ($p) = @_; open my $fh, '<', $p or die "cannot open $p: $!"; local $/; my $s = <$fh>; close $fh; return $s; }
 
@@ -47,11 +48,18 @@ ok $readme =~ /Secure[^\n]*(?:plain.?HTTP|not sent over|would not be sent)|(?:pl
 ok $extra_in =~ /plain HTTP/i && $extra_in =~ /Secure/,
    'extra.conf.in: plain-HTTP harness reason for no Secure stated';
 
-# 4: upgrade note names all five downgraded directives.
+# 4: upgrade note names all five downgraded directives — anchored INSIDE the
+#    "### Upgrading:" section block. The old proof-by-proxy alternative
+#    \Q$d\E[^\n]*(?:ACCESS_CONF|htaccess) is satisfied by every row of the
+#    directive-context table, so the note could lose all five names and stay
+#    green.
+my ($upgrade) = $readme =~ /^(### Upgrading:.*?)(?=^## |\z)/ms;
+ok defined($upgrade) && $upgrade =~ /break on upgrade/,
+   'README: Upgrading section present';
 for my $d (qw(TOTPAuthTokenDir TOTPAuthStateDir TOTPAuthUserFilenameMode
               TOTPAuthDisallowReuse TOTPAuthRateLimitDefault))
 {
-    ok $readme =~ /^\s*\Q$d\E,?\s*$/m || $readme =~ /\Q$d\E[^\n]*(?:ACCESS_CONF|htaccess)/,
+    ok defined($upgrade) && $upgrade =~ /\b\Q$d\E\b/,
        "README: upgrade note names $d";
 }
 
@@ -67,14 +75,13 @@ ok $readme =~ /NAME_MAX[^\n]*226|226[^\n]*NAME_MAX/,
    'README: NAME_MAX >= 226 stateDir note';
 
 # 7: AGENTS.md convention line carries the ACCESS_CONF exception (grep-able).
-# PENDING HUMAN: ristretto's house-rule hook forbids an agent writing
-# AGENTS.md while a ristretto run is armed — the user lands the line; this
-# skip names what unblocks it. Desired line carries "ACCESS_CONF" + the
-# five directive names + ".htaccess".
-SKIP: {
-    skip 'pending human: user must land the AGENTS.md ACCESS_CONF directive-context convention line (hook forbids ristretto writing AGENTS.md while armed)', 1;
-    ok $agents =~ /ACCESS_CONF[^\n]*\.htaccess|\.htaccess[^\n]*ACCESS_CONF/,
-       'AGENTS.md: ACCESS_CONF .htaccess exception line present';
-}
+# PENDING HUMAN — RED UNTIL LANDED: ristretto's house-rule hook forbids an
+# agent writing AGENTS.md while a ristretto run is armed, so the
+# run6-config-docs plan records this criterion as unlanded residue. The
+# assertion is live (not skipped): it fails naming what unblocks it — the
+# user must land the line. Desired line carries "ACCESS_CONF" +
+# ".htaccess" (plus the five directive names).
+ok $agents =~ /ACCESS_CONF[^\n]*\.htaccess|\.htaccess[^\n]*ACCESS_CONF/,
+   'AGENTS.md: ACCESS_CONF .htaccess exception line present (pending human: hook forbids agent writing AGENTS.md while ristretto is armed — user must land the line)';
 
 done_testing();
