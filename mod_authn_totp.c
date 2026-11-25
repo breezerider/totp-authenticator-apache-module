@@ -1399,6 +1399,7 @@ authn_totp_check_authn(request_rec *r)
 
             if (0 == ct_memcmp(hash, sent_hash, APR_SHA1_DIGESTSIZE)) {
                 apr_time_t now = apr_time_now();
+                session_rec *z = NULL;
                 /* server-side session expiry: the cookie's embedded timestamp is
                  * attacker-controlled; trust only wall-clock. A fresh cookie within
                  * the window passes; anything at/beyond expires is rejected and
@@ -1418,15 +1419,20 @@ authn_totp_check_authn(request_rec *r)
                  * at form login and clears it at form logout, so a form
                  * logout revokes the socache-backed session. Basic and MFA
                  * resumes are unchanged. Fail-closed on a mismatch. */
+                /* run6-resume-mint: one session load shared by the a′ form
+                 * check and the MFA re-check (a section can be both). */
+                if ((ap_auth_type(r)
+                     && 0 == ap_cstr_casecmp(ap_auth_type(r), "form"))
+                    || conf->second_factor_set) {
+                    ap_session_load_fn(r, &z);
+                    if (!z)
+                        return DECLINED;
+                }
                 if (ap_auth_type(r)
                     && 0 == ap_cstr_casecmp(ap_auth_type(r), "form")) {
                     const char *authname = ap_auth_name(r);
                     const char *form_user = NULL;
-                    session_rec *z = NULL;
 
-                    ap_session_load_fn(r, &z);
-                    if (!z)
-                        return DECLINED;
                     ap_session_get_fn(r, z,
                         apr_psprintf(r->pool, "%s-user", authname),
                         &form_user);
@@ -1444,11 +1450,7 @@ authn_totp_check_authn(request_rec *r)
                  * the cleartext mod_auth_form stored in the session. */
                 if (conf->second_factor_set) {
                     const char *authname = ap_auth_name(r);
-                    session_rec *z = NULL;
                     const char *pw = NULL;
-                    ap_session_load_fn(r, &z);
-                    if (!z)
-                        return DECLINED;
                     ap_session_get_fn(r, z,
                         apr_psprintf(r->pool, "%s-pw", authname), &pw);
                     if (!pw || !*pw)
