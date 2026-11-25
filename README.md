@@ -89,6 +89,12 @@ TOTPAuthStateDir "/path/to/state" # must be readable and writable by the user ru
 # auth for that user. .scratch-consumed is the single permanent record.
 TOTPAuthExpires 360 # optional, default 3600
 TOTPAuthDisallowReuse on # optional, default on; off lets per-user DISALLOW_REUSE take effect
+# reuse-off mode contract: with reuse disallowed OFF, a valid code stays
+# replayable within its validity window and the module performs NO used-code
+# tracking — no `<stateDir>/<user>.codes` file is written at login and the
+# session-resume path never consults one (`.codes` exists only in reuse-on
+# mode). The `.logins` rate-limit ledger is unaffected and is written in all
+# modes whenever a rate limit is configured.
 TOTPAuthRateLimitDefault 5 300 # optional, default 5 300; '0 0' disables the server floor
 # Per-user on-disk filename mode; see "Per-user filename mode" below.
 TOTPAuthUserFilenameMode base32 # optional, default raw

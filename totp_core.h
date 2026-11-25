@@ -41,7 +41,6 @@ typedef struct {
     totp_user_config *conf;
     apr_time_t      exp;
     unsigned int    res;
-    apr_time_t      now;   /* wall-clock anchor for cb_verify_code (always set) */
 } totp_file_helper_cb_data;
 
 typedef bool (*totp_file_helper_cb)(const void *new_entry, const void *old_entry,
@@ -75,8 +74,6 @@ unsigned char  *generate_token_hash(apr_pool_t *pool, apr_time_t ts,
                                     unsigned int code, const totp_user_config *cfg);
 bool            cb_check_code(const void *new_entry, const void *old_entry,
                               totp_file_helper_cb_data *data);
-bool            cb_verify_code(const void *new_entry, const void *old_entry,
-                               totp_file_helper_cb_data *data);
 bool            cb_rate_limit(const void *new_entry, const void *old_entry,
                               totp_file_helper_cb_data *data);
 bool            cb_scratch_consumed(const void *new_entry, const void *old_entry,

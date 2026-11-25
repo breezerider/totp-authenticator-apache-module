@@ -128,10 +128,14 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
-# Fail-closed Directory for R06 (H1): TOTPAuthDisallowReuse off + no rate limit
-# mirror /protected/reuseoffscratch/ so a valid code under a chmod-0000 .lock is
-# denied by the lock-open failure, not by reuse/rate-limit politics. Dedicated
-# `r06lockfail` fixture user so the chmod does not disturb any shared test/integration/state/.
+# Fail-closed Directory for R06 (H1): mirror of /protected/r07tmpcreatefail/
+# so a valid code under a chmod-0000 .lock is denied by the lock-open
+# failure, not by reuse/rate-limit politics. Dedicated `r06lockfail` fixture
+# user so the chmod does not disturb any shared test/integration/state/.
+# run6-resume-mint: reuse-on (default) — the mint delta removed the
+# reuse-off mark path entirely, so the lock-open fail-closed mechanism is
+# now exercised through the reuse-on mark. The fresh code is denied at the
+# lock open before anything is burnt, so the denial stays lock-attributable.
 <Directory "@serverroot@/htdocs/protected/lockfail">
     AuthType Basic
     AuthName "TOTP test-lockfail area"
@@ -140,7 +144,6 @@ TOTPAuthSessionCache shmcb
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse off
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
@@ -149,26 +152,18 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
 </Directory>
 
-# tmp-collision-fix IT (t22reuseoffconcur): dedicated user +
-# `/protected/reuseoffconcur/` Directory with `TOTPAuthDisallowReuse off`
-# so a same-code burst under the lock produces 50x200 (not the
-# disallow-reuse 1x200/49x401 split). Shared `test/integration/state/` per AGENTS.md
-# rule; the dedicated username + Directory keep the per-user scratch /
-# codes / lock files isolated from every other test's traffic. The
-# random tmp-name fix means EEXIST is no longer surfaced as a spurious
-# Mismatch under concurrent same-window requests.
-# `TOTPAuthRateLimitDefault 0 0` disables the server floor (default
-# 5/300) so 50x20 same-code requests are NOT rate-limited mid-burst
-# (5x200 + 45x401); mirrors `/protected/reuseoffscratch/` (line 115)
-# and `/protected/lockfail/` (line 136).
 # tmp-create-failure IT (t/r07errlogfailures): dedicated user +
-# `/protected/r07tmpcreatefail/` Directory with `TOTPAuthDisallowReuse off`
-# + no rate limit so a single valid TOTP code under a locked-down stateDir
-# produces 401 with the `could not create temporary file` log string (AC-5
-# IT proof: tmp-create path is isolated from the lock-open path via a
-# pre-created 0666 lock file + stateDir chmod 0555; codes-dir-as-directory
-# is pre-created 0000 to mirror the originally-proposed mechanism shape
-# but is not the operative fail point — see test body + plan AC-5 entry).
+# `/protected/r07tmpcreatefail/` Directory so a single valid TOTP code under
+# a locked-down stateDir produces 401 with the `could not create temporary
+# file` log string (AC-5 IT proof: tmp-create path is isolated from the
+# lock-open path via a pre-created 0666 lock file + stateDir chmod 0555;
+# codes-dir-as-directory is pre-created 0000 to mirror the originally-
+# proposed mechanism shape but is not the operative fail point — see test
+# body + plan AC-5 entry).
+# run6-resume-mint: reuse-on (default) — the mint delta removed the
+# reuse-off mark path entirely, so the tmp-create fail-closed mechanism is
+# now exercised through the reuse-on mark. The fresh code hits the tmp
+# failure before anything is burnt, so the denial stays tmp-attributable.
 <Directory "@serverroot@/htdocs/protected/r07tmpcreatefail">
     AuthType Basic
     AuthName "TOTP test r07tmpcreatefail area"
@@ -177,24 +172,6 @@ TOTPAuthSessionCache shmcb
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse off
-    TOTPAuthRateLimitDefault 0 0
-
-    Require valid-user
-
-    Session On
-    SessionCookieName totp path=/
-</Directory>
-
-<Directory "@serverroot@/htdocs/protected/reuseoffconcur">
-    AuthType Basic
-    AuthName "TOTP test reuse-off concur area"
-    AuthBasicProvider totp
-
-    TOTPAuthTokenDir @serverroot@/conf
-    TOTPAuthStateDir @serverroot@/state
-    TOTPAuthExpires 360
-    TOTPAuthDisallowReuse off
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
@@ -333,6 +310,87 @@ TOTPAuthSessionCache shmcb
     SessionCookieName totp path=/
     SessionMaxAge 360
 </Location>
+
+# run6-resume-mint (t33): TOTP-only form section + form-logout handler. No
+# second factor: AuthFormProvider totp validates the OTP POSTed in the
+# httpd_password field directly. Dedicated r08logoutusr fixture. Reuse stays
+# ON (section default) so the pre-fix red at t33 step 4 is attributable to the
+# a′ session check alone, and the rate-limit floor is disabled so the login +
+# two cookie replays cannot trip 5/300 mid-test.
+<Directory "@serverroot@/htdocs/protected/formlogout">
+    AuthType form
+    AuthName "r08 form-logout area"
+    AuthFormProvider totp
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse on
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCryptoPassphrase "plain-r08-formlogout-secret"
+    SessionCookieName totp path=/
+</Directory>
+
+# Logout handler for t33: unprotected (no Require), but carries the SAME
+# AuthName as /protected/formlogout so mod_auth_form clears that realm's
+# `-user`/`-pw`/`-site` session entries (the `-tot-session-id` key survives:
+# that is exactly the F-B topology). mod_session must be on here so the
+# rewritten (user-less) cookie is issued on the logout response.
+<Location "/protected/formlogout/logout">
+    SetHandler form-logout-handler
+    AuthName "r08 form-logout area"
+    AuthFormLogoutLocation /protected/formlogout/loggedout.html
+    Session On
+    SessionCryptoPassphrase "plain-r08-formlogout-secret"
+    SessionCookieName totp path=/
+</Location>
+
+# run6-resume-mint (t35): shared-AuthName Basic+form section pair. Both
+# sections share the AuthName "r08 shared pair" (and the raw-mode conf/ +
+# state/ dirs, legal per the F1 registry since filename modes agree). A
+# Basic-minted cookie carries no `<AuthName>-user` session entry, so post-a′
+# the form section fail-closes it (401); pre-a′ the Basic-minted .codes entry
+# under reuse-on let the form section resume it (the cross-mode aliasing t35
+# pins shut).
+<Directory "@serverroot@/htdocs/protected/sharedname/basic">
+    AuthType Basic
+    AuthName "r08 shared pair"
+    AuthBasicProvider totp
+
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse on
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
+
+<Directory "@serverroot@/htdocs/protected/sharedname/form">
+    AuthType form
+    AuthName "r08 shared pair"
+    AuthFormProvider totp
+    AuthFormPassword httpd_password
+    AuthFormUsername httpd_username
+    TOTPAuthTokenDir @serverroot@/conf
+    TOTPAuthStateDir @serverroot@/state
+    TOTPAuthExpires 360
+    TOTPAuthDisallowReuse on
+    TOTPAuthRateLimitDefault 0 0
+
+    Require valid-user
+
+    Session On
+    SessionCookieName totp path=/
+</Directory>
 
 # user-filename-mode (t23): base32 mode on a dedicated Directory. Token file is
 # looked up as <tokenDir>/b32.<base32(username)> (run-5 F1: namespace-

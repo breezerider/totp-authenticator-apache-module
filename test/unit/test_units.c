@@ -260,63 +260,6 @@ G7_cb_check_code(abts_suite *suite)
 }
 
 static void
-G8_cb_verify_code_case(abts_case *tc, void *data)
-{
-    totp_user_config cfg;
-    totp_file_helper_cb_data cb;
-    totp_login_rec   new_entry, old_entry;
-    bool             rc;
-    (void) data;
-    memset(&cfg, 0, sizeof(cfg));
-    memset(&cb, 0, sizeof(cb));
-    cb.conf = &cfg;
-    cb.exp = 3000;
-    /* eviction window is anchored to wall-clock `now` (always set by the only
-     * production caller, verify_totp_code in mod_authn_totp.c) */
-    cb.now = apr_time_from_sec(1000000);
-
-    /* exact (timestamp, code) -> res == 1 */
-    cb.res = 0;
-    new_entry.timestamp = apr_time_from_sec(1000000);
-    new_entry.totp_code = 111111;
-    old_entry.timestamp = apr_time_from_sec(1000000);
-    old_entry.totp_code = 111111;
-    rc = cb_verify_code(&new_entry, &old_entry, &cb);
-    ABTS_TRUE(tc, rc);
-    ABTS_INT_EQUAL(tc, 1, cb.res);
-
-    /* new entry (old == NULL) -> false */
-    cb.res = 0;
-    rc = cb_verify_code(&new_entry, NULL, &cb);
-    ABTS_TRUE(tc, !rc);
-    ABTS_INT_EQUAL(tc, 0, cb.res);
-
-    /* entry older than expires (now - expires_sec -> beyond exp) -> dropped */
-    cb.res = 0;
-    old_entry.timestamp = apr_time_from_sec(1000000 - 3001);
-    old_entry.totp_code = 111111;
-    rc = cb_verify_code(&new_entry, &old_entry, &cb);
-    ABTS_TRUE(tc, !rc);
-    ABTS_INT_EQUAL(tc, 0, cb.res);
-
-    /* within (now - 2000s < exp) but ts differs -> kept, res stays 0 */
-    cb.res = 0;
-    old_entry.timestamp = apr_time_from_sec(1000000 - 2000);
-    old_entry.totp_code = 999999;
-    new_entry.totp_code = 111111;
-    rc = cb_verify_code(&new_entry, &old_entry, &cb);
-    ABTS_TRUE(tc, rc);
-    ABTS_INT_EQUAL(tc, 0, cb.res);
-}
-abts_suite *
-G8_cb_verify_code(abts_suite *suite)
-{
-    suite = abts_add_suite(suite, "G8_cb_verify_code");
-    abts_run_test(suite, G8_cb_verify_code_case, NULL);
-    return suite;
-}
-
-static void
 G9_cb_rate_limit_case(abts_case *tc, void *data)
 {
     totp_user_config cfg;

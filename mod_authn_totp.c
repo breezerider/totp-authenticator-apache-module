@@ -704,7 +704,7 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     const char     *code_filepath;
     const char     *lock_filepath;
     totp_login_rec  login_data;
-    apr_status_t    status;
+    apr_status_t    status = 0;
     totp_file_helper_cb_data cb_data;
     apr_file_t     *lock_fd = NULL;
 
@@ -756,81 +756,6 @@ mark_code_invalid(request_rec *r, apr_time_t timestamp,
     return (cb_data.res == 0);
 }
 
-/* Authentication Helpers: Validate TOTP login */
-
-/**
-  * \brief verify_totp_code Verify TOTP login data
-  * \param r Request
-  * \param timestamp Timestamp for login event
-  * \param user Authenticating user name
-  * \param totp_config Pointer to user's TOTP authentication settings
-  * \param totp_code Authenticating TOTP code
-  * \param now Wall-clock anchor for the eviction delta
-  * \return true upon success, false otherwise
- **/
-static bool
-verify_totp_code(request_rec *r, apr_time_t timestamp,
-                  const char *user, totp_user_config *totp_config,
-                  unsigned int totp_code, apr_time_t now)
-{
-    totp_auth_config_rec *conf =
-        ap_get_module_config(r->per_dir_config, &authn_totp_module);
-    const char     *code_filepath;
-    const char     *lock_filepath;
-    totp_login_rec  login_data;
-    apr_status_t    status;
-    totp_file_helper_cb_data cb_data;
-    apr_file_t     *lock_fd = NULL;
-
-    if (!conf->stateDir) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "verify_totp_code: TOTPAuthStateDir is not defined");
-        return false;
-    }
-
-    /* set code file path */
-    if (!state_file_paths(r, conf, user, TOTP_SUFFIX_CODES, "verify_totp_code",
-                          &code_filepath, &lock_filepath))
-        return false;
-
-    /* per-user exclusive lock (create-on-first-use, never deleted); on open
-     * failure deny (fail-closed). */
-    status = apr_file_open(&lock_fd, lock_filepath,
-                           APR_FOPEN_CREATE | APR_FOPEN_READ | APR_FOPEN_WRITE,
-                           APR_UREAD | APR_UWRITE | APR_GWRITE | APR_GREAD,
-                           r->pool);
-    if (status != APR_SUCCESS) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "verify_totp_code: could not open lock file, denying authentication");
-        return false;
-    }
-
-    /* initialize callback data */
-    cb_data.conf = totp_config;
-    cb_data.exp = conf->expires;
-    cb_data.res = 0;
-    cb_data.now = now;
-
-    /* current login entry */
-    login_data.timestamp = timestamp;
-    login_data.totp_code = totp_code;
-
-    status = check_n_update_file_helper(r, code_filepath,
-                                        &login_data, sizeof(totp_login_rec),
-                                        cb_verify_code, &cb_data,
-                                        lock_fd, totp_real_lock, totp_real_unlock, NULL);
-    if (lock_fd)
-        apr_file_close(lock_fd);
-    if (APR_SUCCESS != status) {
-        ap_log_rerror(APLOG_MARK, APLOG_ERR, status, r,
-                      "verify_totp_code: could not update codes file \"%s\"",
-                      code_filepath);
-        return false;
-    }
-
-    return (cb_data.res == 1);
-}
-
 /* Authentication Helpers: Rate Limiting User Logins */
 
 /**
@@ -848,7 +773,7 @@ check_rate_limit(request_rec *r, apr_time_t timestamp,
 {
     totp_auth_config_rec *conf =
         ap_get_module_config(r->per_dir_config, &authn_totp_module);
-    apr_status_t    status;
+    apr_status_t    status = 0;
     const char     *login_filepath;
     const char     *lock_filepath;
     totp_file_helper_cb_data cb_data;
@@ -1312,7 +1237,12 @@ authn_totp_check_password(request_rec *r, const char *user, const char *password
                                   "second-factor auth failed for user \"%s\"", user);
                     return AUTH_DENIED;
                 }
-                if (mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
+                /* run6-resume-mint mint delta: the mark_code_invalid walk +
+                 * append runs iff the effective per-user disallow_reuse
+                 * (post-apply_defaults) — reuse-off never touches `.codes`
+                 * at login and never consults it on resume. */
+                if (!totp_config->disallow_reuse
+                    || mark_code_invalid(r, timestamp, user, totp_config, user_code)) {
                     if (is_session_cookie_available()) {
                         token =
                             generate_authn_token(r, timestamp, user_code,
@@ -1480,38 +1410,61 @@ authn_totp_check_authn(request_rec *r)
                                   sent_user);
                     return DECLINED;
                 }
-                if(verify_totp_code(r, sent_timestamp, sent_user, totp_config,
-                                    sent_totp_code, now)) {
-                    /* totp-second-factor: on session-resume re-verify the
-                     * second-factor password via the named provider, reading
-                     * the cleartext mod_auth_form stored in the session. */
-                    if (conf->second_factor_set) {
-                        const char *authname = ap_auth_name(r);
-                        session_rec *z = NULL;
-                        const char *pw = NULL;
-                        ap_session_load_fn(r, &z);
-                        if (!z)
-                            return DECLINED;
-                        ap_session_get_fn(r, z,
-                            apr_psprintf(r->pool, "%s-pw", authname), &pw);
-                        if (!pw || !*pw)
-                            return DECLINED;   /* no stored pw / empty -> deny */
-                        if (!mfa_second_factor_grants(r, sent_user, conf, pw)) {
-                            ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                "authn_totp_check_authn: second-factor re-check failed user \"%s\"",
-                                sent_user);
-                            return DECLINED;   /* C7 either-fails-deny */
-                        }
+                /* run6-resume-mint: the resume walk no longer consults
+                 * `.codes` — the socache payload is the authoritative
+                 * session store (module-private, CSPRNG-keyed, sole
+                 * writer). Form sections (a′) additionally require the
+                 * `<AuthName>-user` session entry: mod_auth_form writes it
+                 * at form login and clears it at form logout, so a form
+                 * logout revokes the socache-backed session. Basic and MFA
+                 * resumes are unchanged. Fail-closed on a mismatch. */
+                if (ap_auth_type(r)
+                    && 0 == ap_cstr_casecmp(ap_auth_type(r), "form")) {
+                    const char *authname = ap_auth_name(r);
+                    const char *form_user = NULL;
+                    session_rec *z = NULL;
+
+                    ap_session_load_fn(r, &z);
+                    if (!z)
+                        return DECLINED;
+                    ap_session_get_fn(r, z,
+                        apr_psprintf(r->pool, "%s-user", authname),
+                        &form_user);
+                    if (!form_user || !*form_user
+                        || strcmp(form_user, sent_user) != 0) {
+                        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                                      "authn_totp_check_authn: form session lacks a matching "
+                                      "<AuthName>-user entry, user \"%s\"",
+                                      sent_user);
+                        return DECLINED;
                     }
-                    if (sent_user) r->user = (char *) sent_user;   /* F10 */
-                    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                "authn_totp_check_authn: access granted to user \"%s\"",
-                                sent_user);
-                    return OK;
                 }
+                /* totp-second-factor: on session-resume re-verify the
+                 * second-factor password via the named provider, reading
+                 * the cleartext mod_auth_form stored in the session. */
+                if (conf->second_factor_set) {
+                    const char *authname = ap_auth_name(r);
+                    session_rec *z = NULL;
+                    const char *pw = NULL;
+                    ap_session_load_fn(r, &z);
+                    if (!z)
+                        return DECLINED;
+                    ap_session_get_fn(r, z,
+                        apr_psprintf(r->pool, "%s-pw", authname), &pw);
+                    if (!pw || !*pw)
+                        return DECLINED;   /* no stored pw / empty -> deny */
+                    if (!mfa_second_factor_grants(r, sent_user, conf, pw)) {
+                        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
+                            "authn_totp_check_authn: second-factor re-check failed user \"%s\"",
+                            sent_user);
+                        return DECLINED;   /* C7 either-fails-deny */
+                    }
+                }
+                if (sent_user) r->user = (char *) sent_user;   /* F10 */
                 ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                              "authn_totp_check_authn: TOTP verification failed user \"%s\"",
+                              "authn_totp_check_authn: access granted to user \"%s\"",
                               sent_user);
+                return OK;
             } else {
                 ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
                               "authn_totp_check_authn: hash mismatch for user \"%s\"",

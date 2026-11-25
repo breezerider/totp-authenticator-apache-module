@@ -266,28 +266,6 @@ cb_check_code(const void *new, const void *old, totp_file_helper_cb_data *data)
 }
 
 bool
-cb_verify_code(const void *new, const void *old, totp_file_helper_cb_data *data)
-{
-    if (old) {
-        const apr_time_t timedelta = apr_time_from_sec(data->exp);
-        totp_login_rec *pNew = (totp_login_rec *) new;
-        totp_login_rec *pOld = (totp_login_rec *) old;
-
-        /* eviction window anchored to wall-clock `now` (always set by the only
-         * caller, verify_totp_code in mod_authn_totp.c) */
-        if ((data->now - pOld->timestamp) <= timedelta) {
-            if ((pOld->timestamp == pNew->timestamp) &&
-                (pOld->totp_code == pNew->totp_code))
-                data->res++;
-            return true;
-        }
-        return false;
-    } else {
-        return false;
-    }
-}
-
-bool
 token_is_expired(apr_time_t sent, apr_time_t now, apr_time_t expires_sec)
 {
     return (now - sent) > apr_time_from_sec(expires_sec);

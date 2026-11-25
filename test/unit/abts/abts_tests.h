@@ -28,7 +28,6 @@ abts_suite *G4_hmac_sha1(abts_suite *suite);
 abts_suite *G5_generate_totp_code(abts_suite *suite);
 abts_suite *G6_generate_token_hash(abts_suite *suite);
 abts_suite *G7_cb_check_code(abts_suite *suite);
-abts_suite *G8_cb_verify_code(abts_suite *suite);
 abts_suite *G9_cb_rate_limit(abts_suite *suite);
 abts_suite *G10_config_parser_null_guard(abts_suite *suite);
 abts_suite *G11_second_factor(abts_suite *suite);
@@ -73,7 +72,6 @@ const struct testlist {
     {G5_generate_totp_code},
     {G6_generate_token_hash},
     {G7_cb_check_code},
-    {G8_cb_verify_code},
     {G9_cb_rate_limit},
     {F1_lock_taken},
     {F2_token_expired},
