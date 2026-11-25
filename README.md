@@ -4,6 +4,9 @@ Implementation follows the [Google Authenticator open source standard](https://g
 
 Per-user config files use the [Google Authenticator file format](docs/FILEFORMAT.md)
 (derived from google-authenticator-libpam, Apache-2.0 — see FILEFORMAT.md for the deviations).
+Parsing is strict and fail-closed: a malformed or unrecognized option line, a
+missing/non-digit option value, or a file without a usable base32 secret
+denies authentication for that user (see FILEFORMAT.md, "Deviations").
 
 ## Features
 

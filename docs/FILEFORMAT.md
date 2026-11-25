@@ -92,6 +92,19 @@ from the file.
 
 ## Deviations from the upstream format
 
+- Strict fail-closed parsing: any quoted option line that does not follow the
+  `" KEYWORD VALUE` shape (missing space after the quote, empty keyword,
+  malformed line), any option keyword this module does not recognize
+  (this module knows only `DISALLOW_REUSE`, `RATE_LIMIT`, and `WINDOW_SIZE`),
+  any missing or non-digit value for `RATE_LIMIT` or `WINDOW_SIZE`, or a file
+  without a usable base32 secret line is a hard error: authentication for
+  that user fails (logged as an error in the httpd log) until the file is
+  fixed. Upstream tolerates and skips such lines; this module deliberately
+  does not, so a typo like `DISALOW_REUSE` can never silently disable a
+  policy the operator believes is set. Digit-valid values are still
+  normalized as before (e.g. `WINDOW_SIZE` is clamped to at most 32); only
+  missing/non-digit values are fatal. Scratch-code lines with non-digit
+  content keep the historic behavior (logged error, skipped, never fatal).
 - `WINDOW_SIZE`: the upstream document states the default window size is 3
   and that `WINDOW_SIZE n` sets the total window size to `n`. This module
   treats `n` as a one-sided offset and accepts `2n+1` valid TOTP steps

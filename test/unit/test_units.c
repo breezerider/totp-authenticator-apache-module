@@ -1104,7 +1104,7 @@ G10_null_guard_direct(abts_case *tc, void *data)
     ABTS_TRUE(tc, !is_digit_str(NULL));
 }
 
-/* case (b): AC2 — " WINDOW_SIZE\n; parse ok, window_size==0, ERR logged */
+/* case (b): AC2 — " WINDOW_SIZE\n; now-fatal shape -> NULL config + ERR */
 static void
 G10_window_size_missing(abts_case *tc, void *data)
 {
@@ -1113,12 +1113,11 @@ G10_window_size_missing(abts_case *tc, void *data)
     write_cfg("e1_ws", "\" WINDOW_SIZE\n");
     g_warn_count = 0;
     cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_ws", NULL));
-    ABTS_PTR_NOTNULL(tc, cfg);
-    ABTS_INT_EQUAL(tc, 0, cfg->window_size);
+    ABTS_TRUE(tc, cfg == NULL);
     ASSERT_WARNS(tc, 1);
 }
 
-/* case (c): AC3 — " RATE_LIMIT\n; both fields 0, ERR logged */
+/* case (c): AC3 — " RATE_LIMIT\n; missing count is now fatal */
 static void
 G10_rate_limit_missing(abts_case *tc, void *data)
 {
@@ -1127,13 +1126,11 @@ G10_rate_limit_missing(abts_case *tc, void *data)
     write_cfg("e1_rl", "\" RATE_LIMIT\n");
     g_warn_count = 0;
     cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_rl", NULL));
-    ABTS_PTR_NOTNULL(tc, cfg);
-    ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
-    ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
+    ABTS_TRUE(tc, cfg == NULL);
     ASSERT_WARNS(tc, 1);
 }
 
-/* case (d): AC4 — partial " RATE_LIMIT 5\n; BOTH fields reset to 0 */
+/* case (d): AC4 — partial " RATE_LIMIT 5\n; missing seconds now fatal */
 static void
 G10_rate_limit_partial(abts_case *tc, void *data)
 {
@@ -1142,9 +1139,7 @@ G10_rate_limit_partial(abts_case *tc, void *data)
     write_cfg("e1_rlp", "\" RATE_LIMIT 5\n");
     g_warn_count = 0;
     cfg = read_user_config_pure(p, log_recording, NULL, apr_pstrcat(p, temp_dir, "/e1_rlp", NULL));
-    ABTS_PTR_NOTNULL(tc, cfg);
-    ABTS_INT_EQUAL(tc, 0, cfg->rate_limit_count);
-    ABTS_INT_EQUAL(tc, 0, (int) cfg->rate_limit_seconds);
+    ABTS_TRUE(tc, cfg == NULL);
     ASSERT_WARNS(tc, 1);
 }
 abts_suite *
@@ -1785,5 +1780,160 @@ F1_mode_registry(abts_suite *suite)
 {
     suite = abts_add_suite(suite, "F1_mode_registry");
     abts_run_test(suite, F1_mode_registry_case, NULL);
+    return suite;
+}
+
+/* ---- G13_parser_strict (run6-parser-strict) -------------------------------
+ * Fail-closed quoted-line parsing: any option line that does not follow the
+ * `" KEYWORD VALUE` shape, any unknown keyword, any missing/non-digit value,
+ * or a file without a usable secret -> NULL config + ERR. Auth denied. */
+
+/* AC1: lone-quote final line (`"`, no trailing newline) -> NULL + ERR.
+ * Kills the uninitialized-stack-read class: the shape guard precedes
+ * tokenization, so nothing ever tokenizes past the buffer. */
+static void
+G13_lone_quote_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_lone", "\"");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_lone", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC2: `"KEYWORD` (quote, no space) -> NULL + ERR (today: mis-parsed from
+ * &line[2], silently ignored). */
+static void
+G13_quote_no_space_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_nospace", "\"WINDOW_SIZE 8\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_nospace", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC3: `" ` (quote-space, no KEYWORD) -> NULL + ERR (today: DEBUG
+ * "skipping comment"). */
+static void
+G13_quote_space_no_key_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_nokey", "\" \n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_nokey", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC4: well-shaped unknown keyword -> NULL + ERR (typo protection). */
+static void
+G13_unknown_keyword_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_typo", "\" DISALOW_REUSE true\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_typo", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC5: `" WINDOW_SIZE` missing value and non-digit value -> NULL + ERR. */
+static void
+G13_window_size_bad_values_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_wsm", "\" WINDOW_SIZE\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_wsm", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+
+    write_cfg("s6_wsb", "\" WINDOW_SIZE abc\n");
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_wsb", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC6: `" RATE_LIMIT abc` -> NULL + ERR. */
+static void
+G13_rate_limit_bad_values_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_rlb", "\" RATE_LIMIT abc\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_rlb", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC7: quoted-only file (no secret line) -> NULL + ERR naming the missing
+ * secret (today: non-NULL config with shared_key == NULL). */
+static void
+G13_missing_secret_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_nosec", "\" DISALLOW_REUSE\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_nosec", NULL));
+    ABTS_TRUE(tc, cfg == NULL);
+    ASSERT_WARNS(tc, 1);
+}
+
+/* AC8 regression: valid minimal file parses as today; `" WINDOW_SIZE 99`
+ * still clamps to 32; empty lines legal; scratch digit line stored;
+ * digit-valid values normalize, never fatal. */
+static void
+G13_valid_shapes_regression_case(abts_case *tc, void *data)
+{
+    totp_user_config *cfg;
+    (void) data;
+    write_cfg("s6_ok",
+              "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\n"
+              "\" DISALLOW_REUSE\n"
+              "\" WINDOW_SIZE 99\n"
+              "\" RATE_LIMIT 5 60\n"
+              "\n"
+              "12345678\n");
+    g_warn_count = 0;
+    cfg = read_user_config_pure(p, log_recording, NULL,
+                                apr_pstrcat(p, temp_dir, "/s6_ok", NULL));
+    ABTS_PTR_NOTNULL(tc, cfg);
+    ABTS_TRUE(tc, cfg->shared_key != NULL);
+    ABTS_INT_EQUAL(tc, 32, (int) cfg->window_size);
+    ABTS_INT_EQUAL(tc, 5, (int) cfg->rate_limit_count);
+    ABTS_INT_EQUAL(tc, 60, (int) cfg->rate_limit_seconds);
+    ABTS_INT_EQUAL(tc, 1, (int) cfg->scratch_codes_count);
+    ASSERT_WARNS(tc, 0);
+}
+abts_suite *
+G13_parser_strict(abts_suite *suite)
+{
+    suite = abts_add_suite(suite, "G13_parser_strict");
+    abts_run_test(suite, G13_lone_quote_case, NULL);
+    abts_run_test(suite, G13_quote_no_space_case, NULL);
+    abts_run_test(suite, G13_quote_space_no_key_case, NULL);
+    abts_run_test(suite, G13_unknown_keyword_case, NULL);
+    abts_run_test(suite, G13_window_size_bad_values_case, NULL);
+    abts_run_test(suite, G13_rate_limit_bad_values_case, NULL);
+    abts_run_test(suite, G13_missing_secret_case, NULL);
+    abts_run_test(suite, G13_valid_shapes_regression_case, NULL);
     return suite;
 }
