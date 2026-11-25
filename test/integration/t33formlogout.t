@@ -2,13 +2,20 @@
 # TOTP-only form section (/protected/formlogout/, AuthFormProvider totp, no
 # second factor). Login -> 200 + session cookie; first cookie request -> 200
 # (module resume); form-logout handler -> logout page; the victim's
-# post-logout cookie -> 401.
+# post-logout re-issued (user-less) cookie -> 401.
 #
 # Mechanism (plan ruling a′): mod_auth_form stores `<AuthName>-user` in the
 # session at login and clears it at logout, while `<AuthName>-tot-session-id`
 # survives both. The module's resume path therefore requires that entry on
 # form sections (ap_auth_type == form) — the logout handler's key clearing
 # becomes a real revocation of the socache-backed session.
+#
+# Recorded residual (plan Decisions): only the post-logout re-issued blob is
+# revoked. A cookie stolen BEFORE logout still carries `<AuthName>-user` and
+# the module has no socache remove site, so it resumes post-logout until
+# wall-clock expiry (min(TOTPAuthExpires, socache TTL), default 3600 s).
+# This test replays the post-logout re-issued cookie ($post_ck), never the
+# stolen pre-logout one ($login_ck).
 use strict;
 use warnings FATAL => 'all';
 
@@ -56,8 +63,11 @@ my $post_ck = capture_cookie($out);
 ok defined $post_ck && $post_ck ne $login_ck,
     'logout response rewrote the session cookie';
 
-# 4. victim's post-logout cookie -> 401 (a′: no <AuthName>-user in session).
-# Pre-fix this is 200: the module resumed purely on the surviving
-# -tot-session-id + the burnt .codes entry (the F-B finding).
+# 4. victim's post-logout re-issued cookie ($post_ck, user-less) -> 401
+# (a′: no <AuthName>-user in session). Pre-fix this is 200: the module
+# resumed purely on the surviving -tot-session-id + the burnt .codes entry
+# (the F-B finding). The stolen pre-logout blob ($login_ck) resuming
+# post-logout is the accepted residual recorded in the plan Decisions —
+# deliberately not asserted here.
 my $again = GET '/protected/formlogout/', Cookie => "totp=$post_ck";
 ok $again->code == 401, 'post-logout cookie replay -> 401';
