@@ -1848,19 +1848,13 @@ G13_unknown_keyword_case(abts_case *tc, void *data)
     ASSERT_WARNS(tc, 1);
 }
 
-/* AC5: `" WINDOW_SIZE` missing value and non-digit value -> NULL + ERR. */
+/* AC5: `" WINDOW_SIZE abc` (non-digit value) -> NULL + ERR. The missing-value
+ * half lives in G10_window_size_missing (suite G10, case (b)). */
 static void
 G13_window_size_bad_values_case(abts_case *tc, void *data)
 {
     totp_user_config *cfg;
     (void) data;
-    write_cfg("s6_wsm", "\" WINDOW_SIZE\n");
-    g_warn_count = 0;
-    cfg = read_user_config_pure(p, log_recording, NULL,
-                                apr_pstrcat(p, temp_dir, "/s6_wsm", NULL));
-    ABTS_TRUE(tc, cfg == NULL);
-    ASSERT_WARNS(tc, 1);
-
     write_cfg("s6_wsb", "\" WINDOW_SIZE abc\n");
     cfg = read_user_config_pure(p, log_recording, NULL,
                                 apr_pstrcat(p, temp_dir, "/s6_wsb", NULL));
