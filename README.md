@@ -146,6 +146,13 @@ module); use one mode per shared directory, or separate directories
 
 Use one mode per shared directory, or separate directories.
 
+**Filesystem `NAME_MAX` bound.** The worst-case on-disk basename needs a
+filesystem `NAME_MAX` of at least **226**: `b32.` (4) + the 205-character
+base32 encoding of a 128-byte username + `.scratch-consumed` (17) = 226 bytes.
+Filesystems with a smaller `NAME_MAX` (some FUSE/overlay mounts) will fail
+closed at lookup time; the bound is documented here instead of adding a
+rejection message for it.
+
 The directive does **not** inherit into nested sections (the module has no
 directory merger): repeat it in every `<Directory>`/`<Location>` where it
 applies.
@@ -186,6 +193,26 @@ the module is fail-closed and `configtest` errors if the provider module or
 module works exactly as before (Basic auth, call arg = TOTP code) and none of
 those modules are needed.
 
+**You MUST set `SessionCryptoPassphrase` on every MFA section.** The module
+cannot verify it: the passphrase lives in mod_session_crypto's own config,
+which this module cannot read, so `configtest` cannot catch it — setting it
+is the operator's duty. It is not optional decoration: without a passphrase
+mod_session_crypto silently sends the session unencrypted, and `mod_auth_form`
+stores the second-factor password in the session under `<AuthName>-pw`, so the
+password travels in the client-visible cookie. This module re-reads that entry
+on every session resume for the second-factor re-check.
+
+**Session cookie attributes.** Set `HttpOnly` (and `Secure` on any TLS
+deployment) on `SessionCookieName`:
+
+```apache
+Session On
+SessionCryptoPassphrase "a-secret-passphrase"
+# TLS deployment: keep Secure. Plain-HTTP test setups must drop Secure —
+# the browser will not send a Secure cookie over http://.
+SessionCookieName totp path=/ HttpOnly Secure
+```
+
 **Request-body cap.** The module reads and side-caches the MFA POST body so
 the second-factor fields can be re-parsed on session resume. To bound that
 cache it caps the body at `TOTPAuthFormSize` (default **8192** bytes) and
@@ -223,7 +250,9 @@ TOTPAuthSessionCache shmcb
     Require valid-user
     Session On
     SessionCryptoPassphrase "a-secret-passphrase"
-    SessionCookieName totp path=/
+    # Assumes TLS: keep Secure. Plain-HTTP setups must drop Secure (the
+    # browser will not send a Secure cookie over http://).
+    SessionCookieName totp path=/ HttpOnly Secure
 </Location>
 ```
 
@@ -261,6 +290,45 @@ session ID.
 - **On restart**: the socache is re-populated from its backing store if it
   persisted (e.g. shmcb's file); if the file is absent, sessions are lost and
   users re-authenticate — acceptable.
+
+**Effective session lifetime.** With cookie-based sessions the effective
+lifetime is `min(the minting section's TOTPAuthExpires, the serving section's
+TOTPAuthExpires)`, measured wall-clock from the login that minted it, and a
+serving section can only tighten it, never extend it.
+
+## Directive context (where each directive may appear)
+
+| Directive | Context | Loosening direction |
+|-----------|---------|---------------------|
+| `TOTPAuthTokenDir` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
+| `TOTPAuthStateDir` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
+| `TOTPAuthUserFilenameMode` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
+| `TOTPAuthDisallowReuse` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | security posture, no `.htaccess` tier |
+| `TOTPAuthRateLimitDefault` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | security posture, no `.htaccess` tier |
+| `TOTPAuthExpires` | `OR_AUTHCFG` | tighten-only: a section can only shorten foreign sessions, never extend (the effective lifetime is the `min()` above) |
+| `TOTPAuthSecondFactorAuth` | `OR_AUTHCFG` | tighten-only (adds a factor) |
+| `TOTPAuthFormPassword` / `TOTPAuthFormOTP` | `OR_AUTHCFG` | fail-closed plumbing (renaming a field denies, never grants) |
+| `TOTPAuthFormSize` | `OR_AUTHCFG` | capped (handler-level 1 MB upper bound) |
+| `TOTPAuthSessionCache` | `RSRC_CONF` — server level only | — |
+
+`ACCESS_CONF` means the directive is a parse-time contract, not per-directory
+policy: it may appear in `<Directory>`/`<Location>` inside `httpd.conf` (and
+its includes), but never in an `.htaccess` file. An `.htaccess` carrying one
+of the five is refused at request time with a 500 and an error-log line
+naming the directive (`... .htaccess: <directive> not allowed here`).
+
+### Upgrading: the five directives left `.htaccess`
+
+Five directives moved from `.htaccess`-reachable (`OR_AUTHCFG`) to
+`.htaccess`-forbidden (`ACCESS_CONF`): `TOTPAuthTokenDir`,
+`TOTPAuthStateDir`, `TOTPAuthUserFilenameMode`, `TOTPAuthDisallowReuse`,
+`TOTPAuthRateLimitDefault`. Deployments that set any of the five in an
+`.htaccess` **break on upgrade** (request-time 500 with the error-log line
+above) — this is intended hardening, and moving those lines into the main
+config before upgrading is the mitigation. All `<Directory>`/`<Location>`
+usage stays legal; the `.htaccess` override tier is the only thing removed
+(rate-limit/reuse layering semantics are unchanged: server-wins-when-set
+keeps its meaning).
 
 ## Testing
 

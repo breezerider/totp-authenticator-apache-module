@@ -28,6 +28,24 @@ LoadModule request_module           /usr/lib64/apache2-prefork/mod_request.so
 # D6/F6: server-side session cache provider (socache). RSRC_CONF, server level.
 TOTPAuthSessionCache shmcb
 
+# NOTE (run6-config-docs): this harness is PLAIN HTTP (port 18080, no TLS).
+# SessionCookieName examples here deliberately omit Secure — the browser will
+# not send a Secure cookie over http://, which would break every cookie-based
+# test. README carries the HttpOnly + Secure form for real TLS deployments.
+
+# run6-config-docs (r09): .htaccess context-downgrade proof harness. The five
+# storage-topology / security-posture directives are ACCESS_CONF (Directory/
+# Location in .conf only); r09htaccess-context.t proves each is refused from
+# .htaccess under AllowOverride AuthConfig — one hostile single-directive
+# .htaccess per fixture dir under htdocs/htx/ (httpd aborts an .htaccess at
+# its FIRST disallowed directive, so one file with all five would prove only
+# the first). AccessFileName is wired explicitly at server level here.
+AccessFileName .htaccess
+
+<Directory "@serverroot@/htdocs/htx">
+    AllowOverride AuthConfig
+</Directory>
+
 <Directory "@serverroot@/htdocs/protected">
     AuthType Basic
     AuthName "TOTP test-protected area"

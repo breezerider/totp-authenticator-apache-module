@@ -75,16 +75,21 @@ subtest 'H4: TOTPAuthFormSize > 1 MB rejected' => sub {
        "configtest rejects TOTPAuthFormSize 1048577 (rc=$rc: $out)");
 };
 
-subtest 'AC11: mod_session_crypto not loaded rejected' => sub {
+subtest 'AC11: second factor without mod_session_crypto names BOTH requirements' => sub {
     plan tests => 1;
-    local $TODO = 'AC11: TOTPAuthSecondFactorAuth must fail without mod_session_crypto';
-    # authn_file is loaded so the `file` provider resolves; session_crypto
-    # deliberately absent -> the crypto-enforcement check must fire.
+    # run6-config-docs: live green (no TODO). authn_file is loaded so the
+    # `file` provider resolves; session_crypto deliberately absent -> the
+    # gate must refuse AND name BOTH operator duties: load mod_session_crypto
+    # AND set SessionCryptoPassphrase. The old message's "MFA sessions are
+    # encrypted server-side" claim was false (mod_session_crypto's encode
+    # hook no-ops without a passphrase) and is gone.
     my ($rc, $out) = configtest(
-        "LoadModule authn_file_module $file",
-        '<Location "/sf">    TOTPAuthSecondFactorAuth file    </Location>');
-    ok($rc != 0 && $out =~ /mod_session_crypto/,
-       "configtest rejects second factor without mod_session_crypto (rc=$rc: $out)");
+        "LoadModule authn_file_module $file", join("\n",
+        '<Location "/sf">',
+        '    TOTPAuthSecondFactorAuth file',
+        '</Location>'));
+    ok($rc != 0 && $out =~ /mod_session_crypto/ && $out =~ /SessionCryptoPassphrase/,
+       "configtest names load-mod_session_crypto AND set-SessionCryptoPassphrase (rc=$rc: $out)");
 };
 
 subtest 'UFM1: TOTPAuthUserFilenameMode bogus rejected' => sub {

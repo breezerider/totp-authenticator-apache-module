@@ -292,7 +292,8 @@ set_totp_second_factor_provider(cmd_parms *cmd, void *mconfig, const char *name)
     if (!ap_find_linked_module("mod_session_crypto.c"))
         return apr_psprintf(cmd->pool,
             "TOTPAuthSecondFactorAuth: mod_session_crypto is not loaded "
-            "(MFA sessions are encrypted server-side; load mod_session_crypto)");
+            "(second-factor sessions carry the login password: load "
+            "mod_session_crypto AND set SessionCryptoPassphrase)");
     conf->second_factor_set = true;
     return NULL;
 }
@@ -358,13 +359,19 @@ set_totp_user_filename_mode(cmd_parms *cmd, void *offset, const char *value)
 }
 
 static const command_rec authn_totp_cmds[] = {
+    /* run6-config-docs context contract: the five storage-topology /
+     * security-posture directives below are ACCESS_CONF — legal only inside
+     * <Directory>/<Location> in .conf files, refused from .htaccess (they are
+     * parse-time contracts, not per-directory policy). The five OR_AUTHCFG
+     * entries keep bounded, no, or tighten-only loosening; TOTPAuthSessionCache
+     * stays RSRC_CONF (server level). */
     AP_INIT_TAKE1("TOTPAuthTokenDir", set_totp_auth_config_path,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, tokenDir),
-                  OR_AUTHCFG,
+                  ACCESS_CONF,
                   "Directory containing Google Authenticator credential files"),
     AP_INIT_TAKE1("TOTPAuthStateDir", set_totp_auth_state_dir,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, stateDir),
-                  OR_AUTHCFG,
+                  ACCESS_CONF,
                   "Directory that contains TOTP key state information"),
     AP_INIT_TAKE1("TOTPAuthExpires", set_totp_auth_config_int,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, expires),
@@ -372,15 +379,15 @@ static const command_rec authn_totp_cmds[] = {
                   "Expiry time (in seconds) for TOTP authentication token"),
     AP_INIT_TAKE1("TOTPAuthDisallowReuse", set_totp_auth_config_disallow_reuse,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, disallow_reuse_default),
-                  OR_AUTHCFG,
+                  ACCESS_CONF,
                   "TOTPAuthDisallowReuse on|off (default on)"),
     AP_INIT_TAKE2("TOTPAuthRateLimitDefault", set_totp_auth_config_rate_limit,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_count),
-                  OR_AUTHCFG,
+                  ACCESS_CONF,
                   "TOTP default per-user rate limit '<count> <seconds>' (0 0 disables)"),
     AP_INIT_TAKE1("TOTPAuthUserFilenameMode", set_totp_user_filename_mode,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, user_filename_mode),
-                  OR_AUTHCFG,
+                  ACCESS_CONF,
                   "Per-user filename mode: raw (default) or base32"),
     AP_INIT_TAKE1("TOTPAuthSessionCache", ap_set_string_slot,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, session_cache_provider),

@@ -92,6 +92,10 @@ include(CTest)
 option(TOTP_ENABLE_INTEGRATION_TESTS "Build the live-httpd integration suite" ON)
 if(BUILD_TESTING)
   add_test(NAME unit COMMAND run_units)
+  # run6-config-docs: docs-contract grep (README/AGENTS.md hardening) — plain
+  # Perl, no build, no httpd; cheap enough to run in every test config.
+  add_test(NAME readme-doc-grep
+      COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/packaging/t/readme.t)
   if(TOTP_ENABLE_INTEGRATION_TESTS)
     add_test(NAME integration
         COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/integration/TEST
