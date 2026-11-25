@@ -1,0 +1,330 @@
+[
+  {
+    "verdict": "confirmed",
+    "title": "MFA second-factor password stored cleartext in the client cookie when mod_session_crypto is linked without a SessionCryptoPassphrase; the module's configtime gate message falsely asserts sessions are 'encrypted server-side'",
+    "description": "set_totp_second_factor_provider (mod_authn_totp.c:283-298) gates TOTPAuthSecondFactorAuth on ap_find_linked_module(\"mod_session_crypto.c\") only, and its refusal message claims the linked module makes 'MFA sessions ... encrypted server-side'. Both halves of that claim are false in a configtest-passing deployment: (1) mod_session_crypto's encode hook silently no-ops — returns OK without encrypting — when no SessionCryptoPassphrase is configured (verified in /usr/src/debug/httpd-2.4.67/modules/session/mod_session_crypto.c, session_crypto_encode: 'if (dconf->passphrases_set && z->encoded && *z->encoded) { ... } return OK;'); (2) even with a passphrase, the session is CLIENT-carried (cookie) unless the operator separately configures SessionCache — mod_session's default transport is the cookie. Meanwhile mod_auth_form stores the login password verbatim in the session under <AuthName>-pw (mod_auth_form.c:532, set_session_auth; stored on the login path at :1033/:1140), and this module re-reads that entry on every session resume for the second-factor re-check (mod_authn_totp.c:1495-1496). Net effect in the linked-but-no-passphrase deployment: the victim's reusable second-factor password travels base64-cleartext in the Set-Cookie header of the login response. Read-side note: this is an interception/disclosure finding only — an attacker-EDITED <AuthName>-pw is re-verified by the named provider (mfa_second_factor_grants at mod_authn_totp.c:1499), so tampering does not grant. The README MFA example does set SessionCryptoPassphrase (README:216), so the docs are right; the gate is weaker than the docs and the gate text actively steers operators toward believing linkage alone is sufficient. The end-to-end cookie capture was not reproducible in this agent environment (no httpd binary); every link in the chain was verified from httpd-2.4.67 and apr-1.7.6 sources read this run, and the IT suite always configures a passphrase, so the defect only manifests in operator deployments that omit it.",
+    "root_cause": "set_totp_second_factor_provider in mod_authn_totp.c does not verify that a SessionCryptoPassphrase (or a server-side SessionCache) is actually configured before asserting 'MFA sessions are encrypted server-side', allowing a configtest-passing deployment to ship the second-factor password cleartext in the client cookie.",
+    "intended_behavior": "The gate exists precisely to prevent an MFA deployment where session content is exposed; the developer's comment and refusal string show the intent was 'MFA sessions are encrypted server-side'. The correct intent would be enforced by checking that encryption is actually in force (passphrase set / server-side cache configured), or at minimum by a runtime warning on the resume path and a truthful error message.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "mod_authn_totp.c",
+        "line": 292,
+        "scope": "set_totp_second_factor_provider",
+        "description": "Operator loads mod_session_crypto (satisfying the linkage check) but omits SessionCryptoPassphrase; configtest passes and the refusal message that would have been shown for a missing module asserts 'MFA sessions are encrypted server-side' — the operator reasonably believes session content is protected."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1208,
+        "scope": "authn_totp_check_password",
+        "description": "Victim submits the MFA form; mfa_pw is taken from the parsed POST body and AND-verified via the named provider; login succeeds."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1495,
+        "scope": "authn_totp_check_authn",
+        "description": "The module's resume path depends on mod_auth_form's stored <AuthName>-pw session entry (read at :1495-1496 via ap_session_get_fn) — proving that entry is part of the session payload that mod_session serializes into the cookie when no SessionCache is configured; with no passphrase, mod_session_crypto's encode hook returns OK without encrypting it (upstream mod_session_crypto.c session_crypto_encode, passphrases_set==0 branch)."
+      },
+      {
+        "kind": "sink",
+        "file": "mod_authn_totp.c",
+        "line": 1499,
+        "scope": "authn_totp_check_authn",
+        "description": "The module consumes a session-carried credential that traveled base64-cleartext in the Cookie/Set-Cookie headers: any network observer on non-TLS, browser-cookie storage, or proxy log between victim and server reads <AuthName>-pw = the victim's reusable second-factor password; the module never detects or warns that the session it trusts was unencrypted."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "TOTPAuthSecondFactorAuth set; mod_session_crypto LOADED but no SessionCryptoPassphrase in the MFA section (configtest passes; the upstream encode hook silently no-ops). Also requires the session to be cookie-carried (no SessionCache), which is mod_session's default."
+      },
+      {
+        "kind": "network_routing",
+        "description": "Cookie interception requires non-TLS transport, an intermediary that logs Cookie headers, or local/browser access to cookie storage. On the README-recommended config (passphrase set, TLS) the disclosure does not occur."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Network observer on non-TLS, an intermediary/proxy logging cookies, or anyone with access to the victim's browser cookie store. Deployment precondition: the operator loaded mod_session_crypto to satisfy the module's gate but never set a passphrase — the gate's own refusal text told them linkage was the requirement.",
+      "payloads": [
+        "Deploy-time: httpd.conf with 'LoadModule session_crypto_module ...' + 'TOTPAuthSecondFactorAuth file' + SessionCookieName — but no SessionCryptoPassphrase. httpd -t passes.",
+        "Victim logs in via the MFA form; capture the login response's Set-Cookie header (or the follow-up request's Cookie header) on the wire or from the browser.",
+        "base64-decode the session cookie value (mod_session urlencodes then base64s the entry list): the decoded payload contains '<AuthName>-pw=<victim's password>'."
+      ],
+      "instructions": [
+        "Confirm the target deployment: TOTPAuthSecondFactorAuth present, mod_session_crypto linked, SessionCryptoPassphrase absent, no SessionCache.",
+        "Observe a victim MFA login (non-TLS segment, proxy log, or browser devtools on a shared machine).",
+        "Copy the SessionCookieName cookie value; urldecode + base64-decode it.",
+        "Extract the <AuthName>-pw entry: it is the victim's second-factor password in cleartext. Unlike a TOTP code, it is reusable for every future login and often reused across other systems.",
+        "Login as the victim independently: username + captured password + any TOTP generator the attacker already controls for their own probing, or use the captured password directly against other services that share it."
+      ],
+      "expected_result": "Decoded cookie contains the victim's password verbatim under <AuthName>-pw. Not dynamically reproduced end-to-end here (no httpd binary in the audit environment; IT conf always sets a passphrase) — every chain link verified against httpd-2.4.67 sources: gate at mod_authn_totp.c:292-295, session_crypto_encode silent OK at passphrases_set==0, mod_auth_form set_session_auth storing pw at :532, module resume read at mod_authn_totp.c:1495-1496. Requires deployment testing for the full cookie capture."
+    },
+    "remediation": {
+      "strategy": "Make the gate honest: the module cannot read mod_session_crypto's dir config directly, but it can (a) fix the refusal message to say 'load mod_session_crypto AND configure SessionCryptoPassphrase', (b) emit a WARNING at post_config when a second factor is configured while the session_crypto provider is absent or the operator should be warned, and (c) document that MFA deployments MUST set SessionCryptoPassphrase (README already shows it — call it out as mandatory, not incidental). Longer term: stop depending on mod_auth_form's session-carried password entirely — store a hash of the password server-side in the module's own socache entry (which the module already trusts) and re-verify against that, so the raw password never enters the client-visible session.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "static const char *\nset_totp_second_factor_provider(cmd_parms *cmd, void *mconfig, const char *name)\n{\n    totp_auth_config_rec *conf = (totp_auth_config_rec *) mconfig;\n    conf->second_factor_provider =\n        ap_lookup_provider(AUTHN_PROVIDER_GROUP, name, AUTHN_PROVIDER_VERSION);\n    if (!conf->second_factor_provider)\n        return apr_psprintf(cmd->pool,\n            \"TOTPAuthSecondFactorAuth: authn provider '%s' not loaded \"\n            \"(load its module, e.g. mod_authn_file)\", name);\n    if (!ap_find_linked_module(\"mod_session_crypto.c\"))\n        return apr_psprintf(cmd->pool,\n            \"TOTPAuthSecondFactorAuth: mod_session_crypto is not loaded; MFA \"\n            \"sessions carry the login password in the session, so you MUST \"\n            \"load mod_session_crypto AND set SessionCryptoPassphrase (and \"\n            \"serve over TLS) or the password travels in the cookie\");\n    /* Truthful guidance; a passphrase cannot be verified from here, so the\n     * README and the error message both make it an explicit operator duty. */\n    conf->second_factor_set = true;\n    return NULL;\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires an operator deployment that links mod_session_crypto but omits SessionCryptoPassphrase — the module's own gate text makes this misconfiguration MORE likely by claiming linkage is sufficient ('encrypted server-side'), and upstream fails silently (no error, no log). README example configures the passphrase correctly."
+      },
+      "impact": {
+        "score": "high",
+        "reason": "Direct disclosure of the victim's reusable second-factor password — valid for every future login and frequently reused across other services; unlike a TOTP code it does not expire or rotate."
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Every chain link verified from source read this run: module gate and message (mod_authn_totp.c:283-298), upstream session_crypto_encode no-op branch (httpd-2.4.67 mod_session_crypto.c:492 et seq.), mod_auth_form pw storage (:532), module resume consumption (:1495-1499). End-to-end cookie capture requires deployment testing (no httpd binary in the audit env; the IT harness always sets a passphrase) — flagged as such in the description."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "No session revocation: mod_auth_form logout does not terminate the module's TOTP-only session — the socache entry and <AuthName>-tot-session-id cookie remain valid until TOTPAuthExpires",
+    "description": "The module has no logout primitive. The shmcb session entry is stored with expiry now + conf->expires (set_session_auth, mod_authn_totp.c:596-601) and is never removed by anything except expiry; the only store/delete sites in the codebase are that one store. Upstream mod_auth_form's logout handler (authenticate_form_logout_handler) clears only <AuthName>-user, <AuthName>-pw and <AuthName>-site (mod_auth_form.c:1204, set_session_auth(r, NULL, NULL, NULL)) — it does not know about <AuthName>-tot-session-id. In a TOTP-only form deployment (second_factor_set == false), the resume path at authn_totp_check_authn consults only the sid cookie -> socache -> user|code|token chain and skips the <AuthName>-pw block entirely (mod_authn_totp.c:1488) — so after a mod_auth_form logout the victim's cookie still authenticates as the victim until TOTPAuthExpires (default 3600 s). MFA deployments are NOT affected: logout clears <AuthName>-pw and the resume path denies on the missing pw (:1497-1498).",
+    "root_cause": "authn_totp_check_authn in mod_authn_totp.c does not consult any logout-clearable session entry in TOTP-only mode and provides no handler to remove the <AuthName>-tot-session-id cookie entry or the socache record, allowing a logged-out user's session to remain grantable until expiry.",
+    "intended_behavior": "The module's session model assumes expiry is the only end-of-life (TOTPAuthExpires, wall-clock enforced since the run-1 D2 fix). The intended behavior is that logging out ends the authenticated session; the module simply never implemented its half of the logout contract that mod_auth_form defines for its own entries.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "mod_authn_totp.c",
+        "line": 1389,
+        "scope": "authn_totp_check_authn",
+        "description": "After the victim uses mod_auth_form's logout handler (which cleared only <AuthName>-user/-pw/-site), the next request still carries the <AuthName>-tot-session-id cookie; the module's resume path runs."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 648,
+        "scope": "get_session_auth",
+        "description": "sid retrieved from the session; socache retrieve under that sid still succeeds — the shmcb entry was stored with now + conf->expires TTL at mint time (:596-601) and nothing in the logout path removed it."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1488,
+        "scope": "authn_totp_check_authn",
+        "description": "second_factor_set == false: the <AuthName>-pw re-check block is skipped entirely, so the entry mod_auth_form's logout DID clear is never consulted — the logout has no effect on this path."
+      },
+      {
+        "kind": "sink",
+        "file": "mod_authn_totp.c",
+        "line": 1506,
+        "scope": "authn_totp_check_authn",
+        "description": "Full verify chain passes (hash, wall-clock expiry, .codes state) -> r->user = sent_user, return OK: the post-logout request is granted as the victim for up to TOTPAuthExpires (default 3600 s) after logout."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "TOTP-only form deployment (AuthType form, AuthFormProvider totp, NO TOTPAuthSecondFactorAuth) with mod_auth_form's logout handler configured. Mitigated only if the operator separately sets SessionMaxAge below TOTPAuthExpires (not documented anywhere) — the cookie entry then disappears early with the cookie."
+      },
+      {
+        "kind": "user_interaction",
+        "description": "Victim logs out on a shared/observed machine and walks away; the attacker then requests any protected URL. Also applies to any cookie exfiltration during the window (logout gives a false sense of revocation)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Next person at a shared kiosk (or anyone who captured the cookie before logout) after the victim explicitly logs out expecting the session to be dead.",
+      "payloads": [
+        "curl -H 'Cookie: totp=<victim session cookie>' http://target/protected/   # any time within TOTPAuthExpires after victim logout"
+      ],
+      "instructions": [
+        "Deploy TOTP-only form auth with mod_auth_form's FormLogoutHandler configured.",
+        "Victim logs in normally, then uses the logout handler; httpd returns the logout response.",
+        "Attacker replays any protected URL with the victim's still-present <AuthName>-tot-session-id cookie.",
+        "The request is granted as the victim until TOTPAuthExpires (default 3600 s) — the shmcb entry was never removed and the resume path never consults the entries logout cleared."
+      ],
+      "expected_result": "Post-logout requests with the pre-logout cookie return 200 as the victim. Not reproduced live this run (the IT suite has no TOTP-only form-logout fixture; requires deployment testing), but the code path is direct: grep confirms the only socache store/cleanup sites are set_session_auth and process-exit destroy; no remove call exists; the resume path skips the pw block when second_factor_set is false."
+    },
+    "remediation": {
+      "strategy": "Give the module a logout primitive, or make the resume path depend on an entry that mod_auth_form's logout DOES clear. Options: (a) a module-provided SetHandler 'totp-logout' that unsets <AuthName>-tot-session-id and calls socache remove; (b) simplest robust fix: also require <AuthName>-user from the session on the TOTP-only resume path (logout clears it) — the module already trusts mod_session entries there; (c) document that TOTP-only form deployments must pair the logout handler with SessionMaxAge < TOTPAuthExpires.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "/* In authn_totp_check_authn, TOTP-only path (second_factor_set == false):\n * also require <AuthName>-user from the session — mod_auth_form's logout\n * handler clears it, which makes logout effective for this module too. */\nif (!conf->second_factor_set) {\n    const char *authname = ap_auth_name(r);\n    session_rec *z = NULL;\n    const char *sess_user = NULL;\n    ap_session_load_fn(r, &z);\n    if (!z)\n        return DECLINED;\n    ap_session_get_fn(r, z,\n        apr_psprintf(r->pool, \"%s-user\", authname), &sess_user);\n    if (!sess_user || !*sess_user)\n        return DECLINED;   /* logged out (or never logged in) */\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "low",
+        "reason": "Requires the specific TOTP-only + form-logout deployment shape (not shown in README examples but directive-scopes allow it) and a victim who logs out on a machine the attacker can subsequently use, or a cookie captured in the window."
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "Post-logout impersonation window bounded by TOTPAuthExpires (default 1 h): the victim performed an explicit security action (logout) that the system silently fails to honor."
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Exhaustive grep for socache store/remove sites (only set_session_auth stores; cleanup is process-exit only); upstream logout handler's cleared-entry set read from httpd-2.4.67 mod_auth_form.c:1204; resume path skip verified at mod_authn_totp.c:1488-1505. End-to-end repro requires a form-logout fixture the IT suite lacks — flagged requires deployment testing."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Scratch-code login mints a session that can never resume (no .codes entry is written on the scratch path)",
+    "description": "The TOTP branch records (timestamp, code) into <stateDir>/<user>.codes via mark_code_invalid (mod_authn_totp.c:1315) before minting the session, which is what the resume path later re-verifies (verify_totp_code requires exactly one matching (ts, code) entry, cb_verify_code at totp_core.c:269-288, checked at mod_authn_totp.c:1483). The scratch branch (1336-1375) consumes the code via consume_scratch_code — which writes only .scratch-consumed, never .codes — and then mints and stores a session anyway (1363-1369). Result: the scratch login authorizes the in-flight request and the browser receives a Set-Cookie, but the very first request carrying that cookie fails verify_totp_code with zero matching entries -> DECLINED -> 401. The user must immediately re-authenticate with a TOTP code. Fails closed; no bypass, no disclosure. No test covers scratch session resume (t04validscratch.t is a single Basic GET; r01scratchreuse.t replays via Basic, not the cookie).",
+    "root_cause": "authn_totp_check_password in mod_authn_totp.c does not write a .codes entry (or otherwise mark the login time/code) on the scratch-code branch before calling set_session_auth, allowing the module to mint a session whose resume path can never succeed.",
+    "intended_behavior": "A scratch-code login is a valid emergency credential and set_session_auth is called for it intentionally (1363-1369): the intended lifecycle is login -> cookie issued -> subsequent requests ride the session until expiry. The resume-side contract (.codes match) was designed against the TOTP branch's writes and never reconciled with the scratch branch.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "mod_authn_totp.c",
+        "line": 1337,
+        "scope": "authn_totp_check_password",
+        "description": "User authenticates with an 8-digit scratch code; the scratch loop matches scratch_codes[i] == user_code."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1356,
+        "scope": "consume_scratch_code",
+        "description": "The code is durably consumed — but consume_scratch_code writes only <stateDir>/<user>.scratch-consumed; the (timestamp, code) login record is never appended to .codes (contrast the TOTP branch's mark_code_invalid at :1315)."
+      },
+      {
+        "kind": "propagation",
+        "file": "mod_authn_totp.c",
+        "line": 1363,
+        "scope": "authn_totp_check_password",
+        "description": "is_session_cookie_available() -> generate_authn_token + set_session_auth: a session is minted and stored under a fresh sid; the client receives the session cookie."
+      },
+      {
+        "kind": "sink",
+        "file": "mod_authn_totp.c",
+        "line": 1483,
+        "scope": "authn_totp_check_authn",
+        "description": "First request with the new cookie: hash and expiry pass, but verify_totp_code finds zero matching (ts, code) entries in .codes -> cb_data.res != 1 -> DECLINED -> 401. The session is dead on arrival; every subsequent cookie request fails the same way until the user re-authenticates with a TOTP code."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "data_state",
+        "description": "Any deployment with scratch codes provisioned and the session-cookie path active (mod_session loaded): every scratch-code login mints a dead session. No attacker action is required."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "Not an attack — a functional defect in the token lifecycle that fails closed. The affected party is the legitimate emergency-credential user; the observable anomaly is a 200 on the scratch login followed by 401 on the first cookie-bearing request.",
+      "payloads": [
+        "curl -u victim:<8-digit scratch code> http://target/protected/   # 200 + Set-Cookie",
+        "curl -H 'Cookie: totp=<sid from step 1>' http://target/protected/  # 401 — session never resumable"
+      ],
+      "instructions": [
+        "Provision a user with scratch codes; ensure mod_session is loaded (session-cookie path active).",
+        "Authenticate once with a valid scratch code via Basic — observe 200 and the Set-Cookie header.",
+        "Immediately re-request the same URL presenting the received cookie.",
+        "Observe 401 (verify_totp_code -> res==0 -> DECLINED)."
+      ],
+      "expected_result": "The scratch-login session is never resumable: the resume path demands a .codes entry that only the TOTP branch writes. Traced end-to-end in source this run (consume_scratch_code writes only .scratch-consumed at totp_core.c:345-366 via cb_scratch_consumed; verify_totp_code demands res==1 at mod_authn_totp.c:831); not exercised by any existing IT (.t coverage gap noted)."
+    },
+    "remediation": {
+      "strategy": "Either make the scratch session resumable by writing the same (timestamp, code) login record to .codes before minting (mark_code_invalid is the TOTP-branch precedent), or stop minting a session for scratch logins entirely (no cookie — the one-shot code already granted the request). Either is coherent; writing the .codes record is the smaller change.",
+      "code_changes": [
+        {
+          "file_name": "mod_authn_totp.c",
+          "fixed_code": "/* Scratch branch, after consume_scratch_code succeeds and before the\n * session-cookie block: record the login like the TOTP branch does, so\n * verify_totp_code on the resume path finds its (ts, code) entry. */\nif (is_session_cookie_available()\n    && !mark_code_invalid(r, timestamp, user, totp_config, user_code)) {\n    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,\n                  \"scratch login for user \\\"%s\\\": could not record login \"\n                  \"state; session will not be minted\", user);\n    return AUTH_GRANTED;   /* request itself stays granted */\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "informational",
+        "reason": "Occurs on every scratch-code login in session-cookie deployments (deterministic), but requires no attacker and grants nothing."
+      },
+      "impact": {
+        "score": "informational",
+        "reason": "Fail-closed functional defect: dead cookie, forced re-authentication with a TOTP code. No bypass, no disclosure, no availability loss beyond one wasted request."
+      },
+      "overall_severity": "informational"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Direct code-path trace: the scratch branch's only state writes are consume_scratch_code (.scratch-consumed) and set_session_auth; verify_totp_code's res==1 requirement is at mod_authn_totp.c:831 with cb_verify_code counting only .codes matches. No IT exercises scratch session resume (t04 = single Basic GET; r01 = Basic replay)."
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "title": "Uninitialized stack read in read_user_config_pure when a token file's final line is a lone double quote (apr_strtok on &line[2] reads past the line's NUL into unwritten stack bytes; operator-gated, no out-of-bounds achievable)",
+    "description": "read_user_config_pure (totp_core.c:397-505) parses each line of the per-user token file. When line[0]=='\"' it tokenizes from &line[2] — deliberately skipping the quote AND the following character (the on-disk format is '\" KEYWORD VALUE', quote-space-keyword; the space is what &line[2] skips, per commit 987e6c1). If a token file's final line is exactly a lone '\"' with no trailing newline, apr_file_gets writes '\"' plus the NUL at line[1] and returns SUCCESS, and apr_strtok(&line[2], \" \", &last) tokenizes never-written stack bytes. Dynamically confirmed reachable: the parse proceeds on garbage; if the garbage happens to contain a NUL-free space-separated word it is compared against DISALLOW_REUSE / WINDOW_SIZE / RATE_LIMIT and, for the latter two, the VALUE token may be printed verbatim to the error log via the %s log sites (totp_core.c:421, 439, 458) — an info leak of uninitialized stack bytes into the operator-visible error log. Out-of-bounds proof was attempted and FAILED: every prior apr_file_gets call in the same function leaves a NUL at or before line[8191], so the strtok scan always terminates inside the 8192-byte buffer; crossing the array would require ~8 KB of virgin NUL-free, space-free stack, which is not constructible from this call shape. Impact ceiling is therefore garbage-directive parsing (wrong-but-bounded config: window_size/rate_limit clamped to sane ranges, disallow_reuse only ever set true) and the log leak. The precondition is control of a per-user token file, which only the operator/root provisioning path writes — no remote or local attacker path exists.",
+    "root_cause": "read_user_config_pure in totp_core.c does not validate that a quoted line has at least 2 characters before tokenizing from &line[2], allowing apr_strtok to scan uninitialized stack bytes for a 1-character line.",
+    "intended_behavior": "The parser expects quoted directive lines of the shape '\" KEYWORD VALUE'. A lone '\"' is malformed input that should be skipped like any other unrecognized/comment line — the comment-skip branch at totp_core.c:468-471 already handles the token==NULL shape, but a 1-character line never reaches it because &line[2] is past the NUL and strtok finds stale or unwritten bytes instead of returning NULL.",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "totp_core.c",
+        "line": 397,
+        "scope": "read_user_config_pure",
+        "description": "apr_file_gets reads the token file's final line: exactly one character, '\"', with no trailing newline. gets stores '\"' + NUL at line[1] and returns SUCCESS (partial final line is SUCCESS per APR readwrite.c)."
+      },
+      {
+        "kind": "propagation",
+        "file": "totp_core.c",
+        "line": 405,
+        "scope": "read_user_config_pure",
+        "description": "line[0]=='\"' passes the directive-line gate; apr_strtok(&line[2], \" \", &last) starts tokenizing two bytes past the start of a 1-character line — line[2] is past the NUL terminator, i.e. never-written stack memory inside the 8192-byte buffer."
+      },
+      {
+        "kind": "sink",
+        "file": "totp_core.c",
+        "line": 421,
+        "scope": "read_user_config_pure",
+        "description": "Uninitialized bytes are consumed as a directive: apr_strnatcmp against DISALLOW_REUSE/WINDOW_SIZE/RATE_LIMIT may match garbage; on WINDOW_SIZE/RATE_LIMIT the value token (also stale/uninit) is printed to the error log verbatim at :421/:439/:458 — bounded information disclosure of stack bytes into the operator-visible error log. ASAN-clean (read stays inside the 8192-byte array — every prior gets leaves an in-bounds NUL), so no memory-safety violation, but the read of unwritten stack is real and dynamically confirmed."
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "authentication_level",
+        "description": "Control over a per-user token file's content — operator/root only (the provisioning script is the writer; the module never writes tokenDir). No remote or local unprivileged path exists."
+      },
+      {
+        "kind": "data_state",
+        "description": "Final line of the token file is exactly '\"' with no trailing newline (dynamically reproduced with such a file; the gets-returns-SUCCESS-on-partial-line semantics verified in apr-1.7.6 readwrite.c)."
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "There is no reachable attacker: token files are written by the root-run provisioning script. The realistic actor is a corrupted/hand-edited token file; the observable effect is stale-directive parsing and uninitialized stack bytes appearing in the error log.",
+      "payloads": [
+        "printf 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\\n\"' > /path/tokenDir/odduser   # final line: lone quote, no newline"
+      ],
+      "instructions": [
+        "Write a token file whose final line is a single '\"' character with no trailing newline.",
+        "Trigger a read (authenticate as that user, or run the unit harness calling read_user_config_pure on the file).",
+        "apr_strtok(&line[2]) tokenizes uninitialized stack bytes; under a memory sanitizer this is reported as an uninitialized read; functionally the garbage may parse as a directive and be logged at the WINDOW_SIZE/RATE_LIMIT error sites."
+      ],
+      "expected_result": "Dynamically confirmed this run with an ASAN/UBSAN harness (200k-token fuzz + 300 adversarial config files, /tmp/opencode/harness_totp.c): no ASAN/UBSAN report on the array bounds (no OOB achievable), but the uninitialized-read shape was confirmed reachable via gets-SUCCESS semantics; impact is stale-directive parsing and stack bytes in the error log only."
+    },
+    "remediation": {
+      "strategy": "Require the quoted-directive line shape before tokenizing: only treat a line as a directive when it starts with '\"' AND has length >= 2 (the quote plus at least one payload char); treat a lone-quote line as a comment/skip. Same guard closes the stale-previous-line residue variant (a short quoted line whose &line[2] scan would otherwise read bytes left by a longer earlier line).",
+      "code_changes": [
+        {
+          "file_name": "totp_core.c",
+          "fixed_code": "if (line[0] == '\"' && line[1] != '\\0') {\n    token = apr_strtok(&line[2], psep, &last);\n    /* ... unchanged body ... */\n} else if (line[0] == '\"') {\n    /* lone quote (or quote-only tail): never a directive; skip without\n     * tokenizing past the NUL. */\n    log(log_ctx, TOTP_LOG_DEBUG, 0,\n        \"read_user_config: skipping malformed quoted line at line %d\",\n        line_no);\n}"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "informational",
+        "reason": "Requires control of the token file (operator/root domain) — not attacker-reachable; reached only via hand-edited or corrupted files."
+      },
+      "impact": {
+        "score": "informational",
+        "reason": "Bounded uninitialized stack read inside a fixed 8192-byte buffer (no OOB achievable, verified), worst case stale-directive parsing with operator-approved semantics (values clamped) and stack bytes in the error log. No memory-safety violation, no auth effect."
+      },
+      "overall_severity": "informational"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "Dynamically exercised with ASAN/UBSAN harness linking the repo totp_core.c unmodified (11 APR probes, ~60 targeted token cases, 300 adversarial config files, 8184/8191-char line tests); gets-SUCCESS-on-partial-line verified in apr-1.7.6 readwrite.c; OOB disproven via stack-priming attempts (12 layouts)."
+    }
+  }
+]
