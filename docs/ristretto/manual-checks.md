@@ -395,6 +395,17 @@ host.
       ```
       _criterion:_ build succeeds and `verify-deb.sh` reports `verify-deb: OK` — named `.deb` emitted with the DSO at `usr/lib/apache2/modules/`, the exact `LoadModule authn_totp_module` line, fresh-install-only postinst/prerm wiring, and `README.md` under `/usr/share/doc/`. **Proven:** `verify-deb: OK` — DSO, `authn_totp.load`, README.md.gz, postinst/prerm all present in the built `.deb`.
 
+## user-filename-mode — per-user filenames: raw or base32
+
+- [ ] **proves** · Build-default-injection criterion: a configure with `-DTOTP_FILENAME_MODE=base32` yields `TOTP_DEFAULT_FILENAME_MODE` = `base32` AND a user in a section that omits the directive is looked up under the base32 basename · a second built+installed DSO and a live login that omits the directive (the macro half is agent-proven; the end-to-end half needs the privileged env) · build `cmake -S . -B build-b32 -DTOTP_FILENAME_MODE=base32`, install that DSO, log in an email user in a Directory without `TOTPAuthUserFilenameMode`
+      ```bash
+      rm -rf build-b32 && cmake -S . -B build-b32 -DTOTP_FILENAME_MODE=base32 \
+        && cmake --build build-b32 -j --target mod_authn_totp
+      grep TOTP_DEFAULT_FILENAME_MODE build-b32/totp_defaults.h   # expect "base32"
+      # privileged: install build-b32/mod_authn_totp.so, then GET an email user
+      ```
+      _criterion:_ the macro grep shows `"base32"` (the agent-proven half) and, in the privileged run, the directory that omits the directive authenticates the email user from its base32-named token file -> 200.
+
 ## Retired — not tracked by ristretto
 Rollout steps from an older format. ristretto no longer reads this section;
 keep or delete it as you like.
@@ -437,3 +448,66 @@ keep or delete it as you like.
 - [ ] **deploy** · — · production stateDir · if `authn_totp` starts returning 401 for users with a transiently-unwritable `.lock` (full disk, SELinux, container overlay fs), the cause is the new fail-closed path; check `chmod`/`chown`/`df` on `stateDir`. Documented in README.md`## Troubleshooting`; the README `TOTPAuthStateDir` comment additionally warns that an unopenable `.lock` denies auth rather than proceeding lockless.
 - [x] **deploy** · — · httpd.conf + module DSO · `TOTPAuthFormSize` new directive — operators with custom MFA deployments may set it to a non-default value; `configtest` validates. No migration — default 8192 unchanged, existing configs behave identically.
 - [x] **deploy** · — · README · `TOTPAuthFormSize` directive table entry + body cap / `LimitRequestBody` guidance + crypto configtest enforcement text in the second-factor section.
+
+## user-provision-script — provisioning CLI + distro build defaults
+
+- [ ] **proves** · criterion [human] Packaging (artifact): the built `.deb` ships `usr/libexec/provision-totp-user` and `verify-deb.sh` passes on it · `dpkg-buildpackage` and Docker are not available in the agent environment (no `dpkg-buildpackage` binary; `docker info` → permission denied on `/var/run/docker.sock`) · on a Debian/Ubuntu host from a clean checkout of this branch:
+      ```bash
+      dpkg-buildpackage -b -us -uc
+      ls -l ../libapache2-mod-authn-totp_1.1.0_*.deb
+      ./test/packaging/verify-deb.sh ../libapache2-mod-authn-totp_1.1.0_*.deb
+      ```
+      _criterion:_ the build succeeds, and `verify-deb.sh` prints `verify-deb: OK` with the new assertions — `/tmp/data/usr/libexec/provision-totp-user` exists, is executable, and its `DISTRO_FAMILY_CFG` is pinned to `'debian'` (proving `debian/rules`' `-DTOTP_DISTRO_FAMILY=debian` reached the generated script).
+
+- [ ] **proves** · criterion [human] Harness end-to-end: the Docker packaging harness installs the `.deb`, runs the delegated `deploy-totp-debian.sh`, and serves a valid TOTP login for the provisioned user · no usable Docker daemon in the agent environment · `docker compose -f test/packaging/docker-compose.yml build`, start the `deb-build` service, then log in with the code for the secret the provisioner reported:
+      ```bash
+      docker compose -f test/packaging/docker-compose.yml build
+      docker compose -f test/packaging/docker-compose.yml up -d
+      docker exec authn-totp cat /totp-provisioned
+      # copy the reported TOTP secret (base32) and second-factor password:
+      SECRET=<paste-secret>
+      PW=<paste-second-factor-pw>
+      CODE=$(perl -I test/integration/lib -MTOTP -e 'print TOTP::code($ARGV[0], int(time()/30))' "$SECRET")
+      # The sample site is AuthType form, so POST the three fields; a Basic
+      # -u header is never consumed by mod_auth_form.
+      curl -s -o /dev/null -w '%{http_code}\n' -c /tmp/ck \
+        -d "httpd_username=alice" -d "httpd_password=$PW" -d "otp=$CODE" \
+        http://127.0.0.1:8080/protected
+      docker compose -f test/packaging/docker-compose.yml down
+      ```
+      _criterion:_ the image build succeeds (so `dpkg -i` installed the package and the deploy script found `/usr/libexec/provision-totp-user`), `/totp-provisioned` shows the provisioner's report with a `token file` path and the secret, and the form POST returns `200` — proving the token file the installed tool wrote at the mode-encoded basename is the one the module looks up. (`TOTP.pm` is the RFC 6238 generator already cross-checked against the C core by `test/integration/00-cross-check.t`; the harness provisions a random secret, so it must be read from the report rather than taken from `generate_totp.pl`'s fixed test secret.)
+
+## run6-resume-mint — t22 retirement rationale
+
+`test/integration/t22reuseoffconcur.t` (concurrent same-code logins writing
+`.codes` under `TOTPAuthDisallowReuse off`) is retired: its scenario is
+infeasible after the run6-resume-mint mint delta. Under reuse-off the mint
+path no longer touches `.codes` at all (no walk, no append, no tmp write, no
+`.lock` open), and under reuse-on a second concurrent mint of the same code
+is denied by `cb_check_code` before any tmp write. There is no code path
+left that performs a concurrent same-code `.codes` write, so the test can
+never exercise a collision again. The standing tmp-collision proof is the
+pair of unit suites `F_tmp_collision_random_names` (random 8-byte tmp
+suffixes, no deterministic-name EEXIST) and `F_lock_acquire_fail_closed`
+(lock-acquire failure bails fail-closed) in `test/unit/test_units.c` — they
+prove the helper's tmp-create and lock paths independently of any code-reuse
+policy, and they stay green with the suite. The `reuseoffconcur` fixture
+user, Directory section, and htdocs dir were removed with the test.
+
+## run6-config-docs
+
+- [x] **proves** · criterion [auto, pending-human residue] AGENTS.md convention line carries the ACCESS_CONF `.htaccess` exception (grep-able) · user, after the ristretto run is disarmed (hook forbids agent writes to AGENTS.md while armed) · add the convention line naming ACCESS_CONF + `.htaccess` and the five downgraded directives (TokenDir, StateDir, FilenameMode, DisallowReuse, RateLimitDefault). The line text is drafted in commit `7f30d25`'s message and in the readme.t §7 unblocker message.
+      ```bash
+      prove test/packaging/t/readme.t
+      ```
+      _criterion:_ currently 16/17 with test 17 (`readme.t` §7 AGENTS.md assertion) live-red by design; after the line lands, `prove test/packaging/t/readme.t` goes **17/17**. The ristretto house-rule hook forbids an armed agent writing AGENTS.md, so the ship cannot land it — the user does. (Landed in commit `72ed8de` at the user's request with the run disarmed: ACCESS_CONF + `.htaccess` + the five directive names on one line; `prove test/packaging/t/readme.t` **PASS** — 31/31 then, 38/38 after the rename feature's §8/§9 additions, all green.)
+
+## run5-fixes — security-audit run-5 fixes (F1–F9)
+
+- [ ] **proves** · criterion [human] Packaging samples carry the `b32.` namespace · the Docker `test/packaging/totp/users/testuser` sample + `docker/totp/site.conf` were provisioned in the OLD bare base32/raw names · with a deployed mixed-mode or base32 sample, re-provision through the updated `provision-totp-user` (its base32 basenames are now `b32.<enc>`) and confirm `httpd -t` (which now ERRORS on mixed-mode shared dirs) passes with the redeployed layout.
+- [ ] **proves** · criterion [human] Fresh-re-deploy procedure executable end-to-end once: stop httpd → wipe stateDir → `provision-totp-user` → start → valid TOTP 200. Alpha stage has no real deployments, so this is a one-time drill proving the README section is not aspirational.
+- [ ] **proves** · criterion [human] run-6 re-audit · the run-5 report itself recommends a fresh audit against the merged result (single runs find roughly half of total vulnerabilities across multiple runs). Scope: the branch diff of this fix (filename-mode namespace + registries + script hardening) with attention to regressions the audit could NOT see because the fixtures break the old repro topology.
+
+## disallow-reuse-default-rename — directive rename close-out
+
+- [x] **proves** · criterion [auto] readme.t §7 + §9b — AGENTS.md:249 carries `TOTPAuthDisallowReuseDefault` in the five-name context-mask line, and the old name is retired from every other living surface · the ristretto house-rule hook forbids an armed agent writing AGENTS.md (run6-config-docs precedent; it refused the edit mid-pull) · land the one-line swap (`TOTPAuthDisallowReuse` → `TOTPAuthDisallowReuseDefault` at AGENTS.md:249), then `prove test/packaging/t/readme.t` → 38/38 green. Everything else is built, committed, and gated: the full IT suite is green via the privileged driver with the renamed directive. (Landed at the user's direct request post-disarm: swap applied, `prove test/packaging/t/readme.t` → **38/38 PASS**.)
