@@ -1,3 +1,32 @@
+libapache2-mod-authn-totp (1.2.0) unstable; urgency=medium
+
+  * User-filename-mode: TOTPAuthUserFilenameMode raw|base32 (default
+    raw); base32 on-disk basenames carry the b32. namespace prefix, and
+    sections with diverging modes on one shared TokenDir/StateDir fail
+    configtest (parse-time registry, directive-order-independent).
+  * User-provision-script: provision-totp-user CLI shipped with distro
+    build defaults; symlink-steering refusal, O_EXCL tmp files,
+    --secret-env/--secret-file secret handling, validated target dirs.
+  * Run-6 hardening: form-logout revokes the socache-backed session;
+    scratch sessions resume; .codes tracking is reuse-conditional;
+    strict fail-closed token-file parsing (bad shape, unknown keyword,
+    bad values, missing secret all deny auth); README
+    SessionCryptoPassphrase and cookie-attribute hardening;
+    TOTPAuthSecondFactorAuth configtest names both operator duties.
+  * Context masks: TOTPAuthTokenDir, TOTPAuthStateDir,
+    TOTPAuthDisallowReuseDefault, TOTPAuthRateLimitDefault and
+    TOTPAuthUserFilenameMode are ACCESS_CONF — no .htaccess tier.
+  * Directive rename (breaking): the server-level default is now
+    TOTPAuthDisallowReuseDefault — the pre-1.2.0 name (the same string
+    without the Default suffix) fails configtest as an unknown
+    command; the per-user " DISALLOW_REUSE" token-file keyword is
+    unchanged.
+  * Test suites extended accordingly (G13 parser-strict, r09
+    context-downgrade proof, t33-t36 session/reuse, t21 DRD1-3,
+    readme.t doc-contract gates).
+
+ -- Oleksandr Ostrenko <oleksandr@ostrenko.dev>  Thu, 26 Nov 2026 08:33:12 +0100
+
 libapache2-mod-authn-totp (1.1.0) unstable; urgency=medium
 
   * Tmp-collision-fix: 8 random bytes per tmp name (was deterministic
