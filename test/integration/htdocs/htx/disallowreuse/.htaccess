@@ -1,2 +1,2 @@
 # r09: this directive must be refused in .htaccess (ACCESS_CONF)
-TOTPAuthDisallowReuse off
+TOTPAuthDisallowReuseDefault off

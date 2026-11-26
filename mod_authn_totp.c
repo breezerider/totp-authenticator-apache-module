@@ -260,7 +260,7 @@ set_totp_auth_config_disallow_reuse(cmd_parms *cmd, void *offset,
     else if (apr_strnatcasecmp(value, "off") == 0)
         *flag = false;
     else
-        return "TOTPAuthDisallowReuse: expected on/off";
+        return "TOTPAuthDisallowReuseDefault: expected on/off";
     return NULL;
 }
 
@@ -377,10 +377,10 @@ static const command_rec authn_totp_cmds[] = {
                   (void *) APR_OFFSETOF(totp_auth_config_rec, expires),
                   OR_AUTHCFG,
                   "Expiry time (in seconds) for TOTP authentication token"),
-    AP_INIT_TAKE1("TOTPAuthDisallowReuse", set_totp_auth_config_disallow_reuse,
+    AP_INIT_TAKE1("TOTPAuthDisallowReuseDefault", set_totp_auth_config_disallow_reuse,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, disallow_reuse_default),
                   ACCESS_CONF,
-                  "TOTPAuthDisallowReuse on|off (default on)"),
+                  "TOTPAuthDisallowReuseDefault on|off (default on)"),
     AP_INIT_TAKE2("TOTPAuthRateLimitDefault", set_totp_auth_config_rate_limit,
                   (void *) APR_OFFSETOF(totp_auth_config_rec, default_rate_limit_count),
                   ACCESS_CONF,

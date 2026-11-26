@@ -75,7 +75,7 @@ TOTPAuthSessionCache shmcb
         TOTPAuthTokenDir /var/lib/totp/users
         TOTPAuthStateDir /var/lib/totp/state
         TOTPAuthExpires 360
-        TOTPAuthDisallowReuse on
+        TOTPAuthDisallowReuseDefault on
         TOTPAuthRateLimitDefault 5 300
 
         Require valid-user

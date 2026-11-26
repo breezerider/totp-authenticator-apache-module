@@ -19,7 +19,7 @@ plan tests => 10;
 # valid auth -> "access granted", no secret/code (AC4)
 # Dedicated `r04totpfresh` for the fresh code; see test/integration/TEST — the suite shares one
 # 30-second window but each freshness test needs its own user so an earlier
-# test does not consume the code (TOTPAuthDisallowReuse On).
+# test does not consume the code (TOTPAuthDisallowReuseDefault On).
 #
 # Scan scoping: test/integration/TEST resets only test/integration/state/, NOT the error_log, so the log
 # accumulates lines from every past run. Read only the bytes this test appends

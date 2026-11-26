@@ -55,7 +55,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse On
+    TOTPAuthDisallowReuseDefault On
 
     Require valid-user
 
@@ -105,7 +105,7 @@ AccessFileName .htaccess
     SessionCookieName totp path=/
 </Directory>
 
-# Disallow-reuse opt-out Directory for D3 (F7): TOTPAuthDisallowReuse off
+# Disallow-reuse opt-out Directory for D3 (F7): TOTPAuthDisallowReuseDefault off
 # lets a user explicitly allow replay within the window. Kept separate from
 # the default-on /protected/ so the off-opt-out AC stays honest.
 <Directory "@serverroot@/htdocs/protected/reuseoff">
@@ -116,7 +116,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
 
     Require valid-user
 
@@ -124,7 +124,7 @@ AccessFileName .htaccess
     SessionCookieName totp path=/
 </Directory>
 
-# Disallow-reuse opt-out Directory for E2 (R05): TOTPAuthDisallowReuse off lets
+# Disallow-reuse opt-out Directory for E2 (R05): TOTPAuthDisallowReuseDefault off lets
 # a captured scratch code be submitted N times concurrently; consume_scratch_code
 # must deny every replay after the first (semantic res==0). Dedicated
 # /protected/reuseoffscratch/ htdocs + dedicated r05scratchreuse fixture user so the
@@ -137,7 +137,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
@@ -234,7 +234,7 @@ AccessFileName .htaccess
     # Reuse off: t16 and t17 both log in within the same 30s TOTP window, so
     # the second login would otherwise be rejected as a replay. Reuse
     # protection is covered by dedicated tests (t10, r03), not this MFA flow.
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
     TOTPAuthExpires 360
     TOTPAuthRateLimitDefault 0 0
 
@@ -263,7 +263,7 @@ AccessFileName .htaccess
     AuthUserFile @serverroot@/conf/mfa_users.htpasswd
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
     TOTPAuthExpires 360
     TOTPAuthRateLimitDefault 0 0
 
@@ -290,7 +290,7 @@ AccessFileName .htaccess
     AuthUserFile @serverroot@/conf/mfa_users.htpasswd
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
     TOTPAuthExpires 360
     TOTPAuthRateLimitDefault 0 0
 
@@ -317,7 +317,7 @@ AccessFileName .htaccess
     AuthUserFile @serverroot@/conf/mfa_users.htpasswd
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
-    TOTPAuthDisallowReuse off
+    TOTPAuthDisallowReuseDefault off
     TOTPAuthExpires 3
     TOTPAuthRateLimitDefault 0 0
 
@@ -344,7 +344,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse on
+    TOTPAuthDisallowReuseDefault on
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
@@ -383,7 +383,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse on
+    TOTPAuthDisallowReuseDefault on
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user
@@ -401,7 +401,7 @@ AccessFileName .htaccess
     TOTPAuthTokenDir @serverroot@/conf
     TOTPAuthStateDir @serverroot@/state
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse on
+    TOTPAuthDisallowReuseDefault on
     TOTPAuthRateLimitDefault 0 0
 
     Require valid-user

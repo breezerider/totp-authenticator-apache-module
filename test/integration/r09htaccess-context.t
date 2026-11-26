@@ -3,7 +3,7 @@
 # Five directives must be refused from `.htaccess` (context mask ACCESS_CONF:
 # `<Directory>`/`<Location>` in .conf only):
 #   TOTPAuthTokenDir, TOTPAuthStateDir, TOTPAuthUserFilenameMode,
-#   TOTPAuthDisallowReuse, TOTPAuthRateLimitDefault
+#   TOTPAuthDisallowReuseDefault, TOTPAuthRateLimitDefault
 #
 # Mechanism: httpd aborts an .htaccess at its FIRST disallowed directive, so
 # one file carrying all five would prove only the first. The harness therefore
@@ -35,7 +35,7 @@ my %directive = (
     tokendir         => 'TOTPAuthTokenDir',
     statedir         => 'TOTPAuthStateDir',
     filenamemode     => 'TOTPAuthUserFilenameMode',
-    disallowreuse    => 'TOTPAuthDisallowReuse',
+    disallowreuse    => 'TOTPAuthDisallowReuseDefault',
     ratelimitdefault => 'TOTPAuthRateLimitDefault',
 );
 

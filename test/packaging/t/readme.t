@@ -18,6 +18,7 @@
 use strict;
 use warnings FATAL => 'all';
 use File::Basename qw(dirname);
+use File::Find;
 use File::Spec;
 use Test::More;
 
@@ -60,7 +61,7 @@ my ($upgrade) = $readme =~ /^(### Upgrading:.*?)(?=^## |\z)/ms;
 ok defined($upgrade) && $upgrade =~ /break on upgrade/,
    'README: Upgrading section present';
 for my $d (qw(TOTPAuthTokenDir TOTPAuthStateDir TOTPAuthUserFilenameMode
-              TOTPAuthDisallowReuse TOTPAuthRateLimitDefault))
+              TOTPAuthDisallowReuseDefault TOTPAuthRateLimitDefault))
 {
     ok defined($upgrade) && $upgrade =~ /\b\Q$d\E\b/,
        "README: upgrade note names $d";
@@ -85,7 +86,7 @@ ok $readme =~ /NAME_MAX[^\n]*226|226[^\n]*NAME_MAX/,
 ok $agents =~ /ACCESS_CONF[^\n]*\.htaccess|\.htaccess[^\n]*ACCESS_CONF/,
    'AGENTS.md: ACCESS_CONF .htaccess exception line present';
 for my $d (qw(TOTPAuthTokenDir TOTPAuthStateDir TOTPAuthUserFilenameMode
-              TOTPAuthDisallowReuse TOTPAuthRateLimitDefault))
+              TOTPAuthDisallowReuseDefault TOTPAuthRateLimitDefault))
 {
     ok $agents =~ /\b\Q$d\E\b/,
        "AGENTS.md: context-mask line names $d";
@@ -110,6 +111,74 @@ for my $name (sort keys %debian_example) {
     }
     ok $txt =~ /plain[^\n]*HTTP|HTTP[^\n]*plain/i,
        "$name: plain-HTTP reason for omitting Secure stated";
+}
+
+# 9: disallow-reuse-default-rename. The old directive name is retired from
+#    every living surface; its ONLY sanctioned home is the README
+#    "### Upgrading:" rename note (the breaking-change channel). The probe
+#    string is assembled from halves so this file carries no literal and
+#    the sweep below can cover readme.t itself.
+my $old_dr = join('', 'TOTPAuthDisallow', 'Reuse');
+my $new_dr = 'TOTPAuthDisallowReuseDefault';
+
+# 9a: the Upgrading note carries the old name's retirement (§4 already
+#     pins the five new names into the same block — not repeated here).
+my ($up_pre, $up_blk) = ('', '');
+if ($readme =~ /\A(.*?)(^### Upgrading:.*?)(?=^## |\z)/ms) {
+    ($up_pre, $up_blk) = ($1, $2);
+}
+my $up_post = substr($readme, length($up_pre) + length($up_blk));
+ok $up_blk =~ /\b\Q$old_dr\E\b/,
+   'README: Upgrading note carries the rename (old name -> new name)';
+
+# 9b: zero old-name occurrences in the living surfaces — src, test harness,
+#     README body outside the Upgrading note, AGENTS.md, examples trees,
+#     deploy heredoc. Historical/generated trees are not swept (not roots):
+#     docs/ristretto, docs/security-audit stay as written per plan
+#     Decisions; test/integration/conf/extra.conf is generated from
+#     extra.conf.in at TEST time; logs/ and state dirs are runtime output.
+my @viol;
+find({ no_chdir => 1, wanted => sub {
+    my $path = $_;
+    return unless -f $path;
+    return if -s $path > 4_000_000;    # bulky artifacts only, keep it fast
+    (my $rel = $File::Find::name) =~ s/^\Q$repo\E\///;
+    return if $rel =~ m{^(?:test/integration/(?:logs|state|state-b32)(?:/|$))};
+    return if $rel eq 'test/integration/conf/extra.conf';
+    open my $fh, '<', $path or return;
+    my $ln = 0;
+    while (my $line = <$fh>) {
+        $ln++;
+        push @viol, "$rel:$ln: $line" if $line =~ /\b\Q$old_dr\E\b/;
+    }
+    close $fh;
+} }, grep { -e $_ } map { "$repo/$_" } qw(
+    mod_authn_totp.c totp_core.c totp_core.h CMakeLists.txt AGENTS.md
+    cmake debian test docs/examples docs/FILEFORMAT.md
+));
+for my $part (['README body (pre-Upgrading)',  $up_pre],
+              ['README body (post-Upgrading)', $up_post]) {
+    my ($tag, $txt) = @$part;
+    my $ln = 0;
+    for my $line (split /\n/, $txt) {
+        $ln++;
+        push @viol, "$tag:$ln: $line" if $line =~ /\b\Q$old_dr\E\b/;
+    }
+}
+ok !@viol, 'old directive name retired from every living surface'
+    or diag join("\n", @viol);
+
+# 9c: the rename REACHED the operator-facing example surfaces (renamed, not
+#     dropped) — the conf/README/deploy copies have no runtime proof, so a
+#     presence grep is the honest cheapest check.
+for my $p (qw(
+    docs/examples/basic/README.md
+    docs/examples/basic/conf/totp-authn.conf
+    docs/examples/debian/README.md
+    docs/examples/debian/conf/example.conf
+    test/packaging/deploy-totp-debian.sh
+)) {
+    ok slurp("$repo/$p") =~ /\b\Q$new_dr\E\b/, "$p: carries the renamed directive";
 }
 
 done_testing();

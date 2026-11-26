@@ -523,7 +523,7 @@ apply_defaults(totp_user_config *cfg, const totp_defaults *d,
     if (d->default_disallow_reuse) {
         if (cfg->disallow_reuse_set)
             log(log_ctx, TOTP_LOG_ERR, 0,
-                "DISALLOW_REUSE ignored: TOTPAuthDisallowReuse on (user %s)", user);
+                "DISALLOW_REUSE ignored: TOTPAuthDisallowReuseDefault on (user %s)", user);
         cfg->disallow_reuse = true;
     }
     /* rate_limit: server floor vs off-cap */

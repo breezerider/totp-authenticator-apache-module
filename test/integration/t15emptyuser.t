@@ -21,7 +21,7 @@ my $code = sprintf('%06d', TOTP::code(undef, int(time() / 30)));
 # Dedicated `t15fresh` user: this step needs a fresh TOTP code to mint a
 # session cookie. `t05validcookie.t` + `t09sessionreplay.t` run earlier in the
 # same 30-second window against shared users, so a shared user's code would
-# already be consumed (TOTPAuthDisallowReuse On) and no cookie could be issued.
+# already be consumed (TOTPAuthDisallowReuseDefault On) and no cookie could be issued.
 # 1) establish a session: valid Basic auth sets the server-side session + cookie.
 my $first = GET '/protected/', username => 't15fresh', password => $code;
 ok( $first->code == 200, "establish a valid session cookie" );

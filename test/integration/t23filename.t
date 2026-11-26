@@ -30,7 +30,7 @@ my $url  = '/protected/filename/whoami.cgi';
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
 
 # Dedicated t23email user: the suite shares one 30s TOTP window and one stateDir
-# under TOTPAuthDisallowReuse On, so a fresh user keeps "first code -> 200" honest.
+# under TOTPAuthDisallowReuseDefault On, so a fresh user keeps "first code -> 200" honest.
 Apache::TestRequest::user_agent( reset => 1, cookie_jar => {} );
 my $ua = Apache::TestRequest::user_agent();
 

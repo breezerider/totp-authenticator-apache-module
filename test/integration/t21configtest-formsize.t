@@ -8,6 +8,12 @@
 #                      naming "expected a positive integer".
 #   subtest 2 (AC11): TOTPAuthSecondFactorAuth file with mod_session_crypto
 #                     NOT loaded -> configtest errors naming mod_session_crypto.
+#   subtest DRD1: TOTPAuthDisallowReuseDefault bogus value -> configtest
+#                 errors naming "expected on/off".
+#   subtest DRD2: TOTPAuthDisallowReuseDefault On/off accepted in a
+#                 conf-only Location block (both handler branches).
+#   subtest DRD3: the pre-rename directive name -> configtest fails as an
+#                 unknown command (hard cut, no alias — Q1 ruling).
 
 use strict;
 use warnings FATAL => 'all';
@@ -20,7 +26,7 @@ use File::Spec;
 use Cwd qw(abs_path);
 use lib dirname(__FILE__) . '/lib';
 
-plan tests => 6;
+plan tests => 9;
 
 my $httpd = '/usr/sbin/httpd';
 if (! -x $httpd) {
@@ -109,6 +115,41 @@ subtest 'UFM2: TOTPAuthUserFilenameMode RAW/Base32 accepted' => sub {
         '    TOTPAuthUserFilenameMode Base32',
         '</Location>'));
     is($rc, 0, "configtest accepts Base32 case-insensitively (rc=$rc: $out)");
+};
+
+subtest 'DRD1: TOTPAuthDisallowReuseDefault bogus rejected' => sub {
+    plan tests => 1;
+    my ($rc, $out) = configtest('', join("\n",
+        '<Location "/drdbad">',
+        '    TOTPAuthDisallowReuseDefault maybe',
+        '</Location>'));
+    ok($rc != 0 && $out =~ /TOTPAuthDisallowReuseDefault: expected on\/off/,
+       "configtest rejects a bogus disallow-reuse value (rc=$rc: $out)");
+};
+
+subtest 'DRD2: TOTPAuthDisallowReuseDefault On/off accepted' => sub {
+    plan tests => 2;
+    for my $v ('On', 'off') {
+        my ($rc, $out) = configtest('', join("\n",
+            '<Location "/drdok">',
+            "    TOTPAuthDisallowReuseDefault $v",
+            '</Location>'));
+        is($rc, 0, "configtest accepts TOTPAuthDisallowReuseDefault $v (rc=$rc: $out)");
+    }
+};
+
+subtest 'DRD3: retired pre-rename name fails as unknown command' => sub {
+    plan tests => 1;
+    # The retired name is assembled from halves so this file carries no
+    # literal of it — readme.t §9b sweeps the whole test tree for exactly
+    # that string (same idiom as readme.t's own probe).
+    my $old_dr = join('', 'TOTPAuthDisallow', 'Reuse');
+    my ($rc, $out) = configtest('', join("\n",
+        '<Location "/drdold">',
+        "    $old_dr On",
+        '</Location>'));
+    ok($rc != 0 && $out =~ /Invalid command '\Q$old_dr\E'/,
+       "configtest fails the retired name as an unknown command (rc=$rc: $out)");
 };
 
 # E1 — malformed user-config files must not crash the Apache child. Under the

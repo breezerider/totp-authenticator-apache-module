@@ -1,5 +1,5 @@
 # T10 — AC6: `t10userreuse` (no DISALLOW_REUSE) + server default
-# TOTPAuthDisallowReuse On forces disallow_reuse server-wide, so replay is
+# TOTPAuthDisallowReuseDefault On forces disallow_reuse server-wide, so replay is
 # rejected -> 1x200/49x401 and the concurrent burst produces no 5xx, no
 # deadlock, no crash.
 use strict;

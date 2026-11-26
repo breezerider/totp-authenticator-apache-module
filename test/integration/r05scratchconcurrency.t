@@ -1,6 +1,6 @@
 # R05 — E2 run-2 F2: consume_scratch_code returns the "newly persisted" semantic
 # (res==0), not the I/O status, so N concurrent same-scratch requests under
-# TOTPAuthDisallowReuse off yield exactly 1x200 + (N-1)x401 instead of Nx200.
+# TOTPAuthDisallowReuseDefault off yield exactly 1x200 + (N-1)x401 instead of Nx200.
 
 use strict;
 use warnings FATAL => 'all';

@@ -25,7 +25,7 @@ docs/examples/
 3. On a match the request is authorized (`Require valid-user`); on a mismatch
    the client gets `401` and re-prompted.
 4. Optional hardening applies: replay of a used code is rejected
-   (`TOTPAuthDisallowReuse on`), and repeated failures are throttled
+   (`TOTPAuthDisallowReuseDefault on`), and repeated failures are throttled
    (`TOTPAuthRateLimitDefault 5 300`).
 
 ## Files
@@ -54,7 +54,7 @@ TOTPAuthSessionCache shmcb
 
     # Optional hardening (defaults shown):
     TOTPAuthExpires 360            # session token lifetime, seconds (default 3600)
-    TOTPAuthDisallowReuse on       # reject replay of a used code (default on)
+    TOTPAuthDisallowReuseDefault on       # reject replay of a used code (default on)
     TOTPAuthRateLimitDefault 5 300 # throttle after 5 failures in 300s (default 5 300)
 
     Require valid-user

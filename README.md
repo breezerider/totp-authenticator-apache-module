@@ -91,7 +91,7 @@ TOTPAuthStateDir "/path/to/state" # must be readable and writable by the user ru
 # entries there age out via the normal TOTP expiry window on the next TOTP
 # auth for that user. .scratch-consumed is the single permanent record.
 TOTPAuthExpires 360 # optional, default 3600
-TOTPAuthDisallowReuse on # optional, default on; off lets per-user DISALLOW_REUSE take effect
+TOTPAuthDisallowReuseDefault on # optional, default on; off lets per-user DISALLOW_REUSE take effect
 # reuse-off mode contract: with reuse disallowed OFF, a valid code stays
 # replayable within its validity window and the module performs NO used-code
 # tracking — no `<stateDir>/<user>.codes` file is written at login and the
@@ -303,7 +303,7 @@ serving section can only tighten it, never extend it.
 | `TOTPAuthTokenDir` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
 | `TOTPAuthStateDir` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
 | `TOTPAuthUserFilenameMode` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | storage topology, no loosening |
-| `TOTPAuthDisallowReuse` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | security posture, no `.htaccess` tier |
+| `TOTPAuthDisallowReuseDefault` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | security posture, no `.htaccess` tier |
 | `TOTPAuthRateLimitDefault` | `ACCESS_CONF` — `<Directory>`/`<Location>` in `.conf` only | security posture, no `.htaccess` tier |
 | `TOTPAuthExpires` | `OR_AUTHCFG` | tighten-only: a section can only shorten foreign sessions, never extend (the effective lifetime is the `min()` above) |
 | `TOTPAuthSecondFactorAuth` | `OR_AUTHCFG` | tighten-only (adds a factor) |
@@ -321,7 +321,7 @@ naming the directive (`... .htaccess: <directive> not allowed here`).
 
 Five directives moved from `.htaccess`-reachable (`OR_AUTHCFG`) to
 `.htaccess`-forbidden (`ACCESS_CONF`): `TOTPAuthTokenDir`,
-`TOTPAuthStateDir`, `TOTPAuthUserFilenameMode`, `TOTPAuthDisallowReuse`,
+`TOTPAuthStateDir`, `TOTPAuthUserFilenameMode`, `TOTPAuthDisallowReuseDefault`,
 `TOTPAuthRateLimitDefault`. Deployments that set any of the five in an
 `.htaccess` **break on upgrade** (request-time 500 with the error-log line
 above) — this is intended hardening, and moving those lines into the main
@@ -329,6 +329,13 @@ config before upgrading is the mitigation. All `<Directory>`/`<Location>`
 usage stays legal; the `.htaccess` override tier is the only thing removed
 (rate-limit/reuse layering semantics are unchanged: server-wins-when-set
 keeps its meaning).
+
+**Directive rename (breaking):** `TOTPAuthDisallowReuse` was renamed
+`TOTPAuthDisallowReuseDefault` (it sets the server-level default, mirroring
+`TOTPAuthRateLimitDefault` — the per-user `" DISALLOW_REUSE"` token-file
+keyword is unchanged). A config still carrying the old name fails `httpd -t`
+with `Invalid command 'TOTPAuthDisallowReuse'`; rename the directive in the
+main config before upgrading.
 
 ## Testing
 

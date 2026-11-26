@@ -136,7 +136,7 @@ TOTPAuthSessionCache shmcb
     TOTPAuthTokenDir $s->{tokendir}
     TOTPAuthStateDir $s->{state}
     TOTPAuthExpires 360
-    TOTPAuthDisallowReuse On
+    TOTPAuthDisallowReuseDefault On
     Require valid-user
 </Directory>
 CONF

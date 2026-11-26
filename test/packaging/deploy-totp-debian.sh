@@ -147,7 +147,7 @@ TOTPAuthSessionCache shmcb
         TOTPAuthTokenDir ${USERS_DIR}
         TOTPAuthStateDir ${STATE_DIR}
         TOTPAuthExpires 360
-        TOTPAuthDisallowReuse on
+        TOTPAuthDisallowReuseDefault on
         TOTPAuthRateLimitDefault 5 300
         # Must match the mode provision-totp-user filed the token under, or
         # every lookup misses and the user is refused.

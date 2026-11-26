@@ -1,4 +1,4 @@
-# T13 — D3 F7 opt-out: `TOTPAuthDisallowReuse off` allows a valid TOTP code to
+# T13 — D3 F7 opt-out: `TOTPAuthDisallowReuseDefault off` allows a valid TOTP code to
 # be replayed within the window -> second use is 2xx (under the server default
 # On it would be 401). Dedicated `t13reuseoff` user + /protected/reuseoff/ Directory
 # so no other test's replay state collides in the shared 30s window.
@@ -17,4 +17,4 @@ my $first = GET '/protected/reuseoff/', username => 't13reuseoff', password => $
 ok $first->code == 200, 'first valid code -> 2xx (reuseoff Directory)';
 
 my $second = GET '/protected/reuseoff/', username => 't13reuseoff', password => $code;
-ok $second->code == 200, 'TOTPAuthDisallowReuse off: replayed same code within window -> 2xx';
+ok $second->code == 200, 'TOTPAuthDisallowReuseDefault off: replayed same code within window -> 2xx';
