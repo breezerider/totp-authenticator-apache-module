@@ -246,7 +246,7 @@ per-user config knobs.
 Directives follow the `TOTPAuth*` prefix. Time values in
 seconds. Context masks: the five storage-topology / security-posture
 directives (`TOTPAuthTokenDir`, `TOTPAuthStateDir`,
-`TOTPAuthDisallowReuse`, `TOTPAuthRateLimitDefault`,
+`TOTPAuthDisallowReuseDefault`, `TOTPAuthRateLimitDefault`,
 `TOTPAuthUserFilenameMode`) are ACCESS_CONF — never `.htaccess`, legal
 only in conf-only `<Directory>`/`<Location>` blocks (r09 proves the
 downgrade); the remaining directives are `OR_AUTHCFG`;
