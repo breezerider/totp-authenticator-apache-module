@@ -13,15 +13,8 @@ use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
+use SessionCookie qw(capture_cookie);
 plan tests => 2;
-
-sub capture_cookie {
-    my ($res) = @_;
-    my $sc = $res->header('Set-Cookie');
-    return undef unless defined $sc;
-    $sc =~ s/;.*$//;
-    return ($sc =~ /^totp=(.*)$/s) ? $1 : undef;
-}
 
 Apache::TestRequest::user_agent( reset => 1 );
 

@@ -25,19 +25,10 @@ use File::Basename qw(dirname);
 use lib dirname(__FILE__) . '/lib';
 
 use TOTP;
+use SessionCookie qw(capture_cookie);
 plan tests => 6;
 
 my $code = sprintf '%06d', TOTP::code(undef, int(time() / 30));
-
-# capture the raw Set-Cookie value ("totp=<blob>") instead of relying on a
-# cookie jar: the replay steps need exact control over which blob is sent.
-sub capture_cookie {
-    my ($res) = @_;
-    my $sc = $res->header('Set-Cookie');
-    return undef unless defined $sc;
-    $sc =~ s/;.*$//;
-    return ($sc =~ /^totp=(.*)$/s) ? $1 : undef;
-}
 
 Apache::TestRequest::user_agent( reset => 1 );
 Apache::TestRequest::user_agent()->max_redirect(0);
