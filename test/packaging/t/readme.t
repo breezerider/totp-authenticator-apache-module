@@ -5,6 +5,10 @@
 #   - every SessionCookieName example line in README carries HttpOnly, and
 #     Secure appears on the TLS-assumed example while the plain-HTTP reason
 #     is stated (README + IT extra.conf.in)
+#   - the Debian example tree (conf/example.conf, examples README.md,
+#     deploy-totp-debian.sh heredoc) carries the same cookie hardening
+#     (HttpOnly; no Secure is fine because the vhost is plain HTTP, but the
+#     reason must be stated)
 #   - the upgrade note names all five ACCESS_CONF-downgraded directives
 #   - the effective-lifetime line: min(minting, serving TOTPAuthExpires),
 #     wall-clock from login, tighten-only
@@ -19,8 +23,7 @@ use Test::More;
 
 # __FILE__ is RELATIVE under the Apache::Test harness — abs it first.
 my $repo = dirname(dirname(dirname(dirname(File::Spec->rel2abs(__FILE__)))));
-# Dynamic count (per-cookie-line tests + the live red pending-human
-# assertion) — no numeric plan.
+# Dynamic count (per-cookie-line tests) — no numeric plan.
 
 sub slurp { my ($p) = @_; open my $fh, '<', $p or die "cannot open $p: $!"; local $/; my $s = <$fh>; close $fh; return $s; }
 
@@ -75,13 +78,38 @@ ok $readme =~ /NAME_MAX[^\n]*226|226[^\n]*NAME_MAX/,
    'README: NAME_MAX >= 226 stateDir note';
 
 # 7: AGENTS.md convention line carries the ACCESS_CONF exception (grep-able).
-# PENDING HUMAN — RED UNTIL LANDED: ristretto's house-rule hook forbids an
-# agent writing AGENTS.md while a ristretto run is armed, so the
-# run6-config-docs plan records this criterion as unlanded residue. The
-# assertion is live (not skipped): it fails naming what unblocks it — the
-# user must land the line. Desired line carries "ACCESS_CONF" +
-# ".htaccess" (plus the five directive names).
+#    Landed (was pending-human: the ristretto house-rule hook forbids an
+#    agent writing AGENTS.md while a run is armed; the user asked for the
+#    stale-ref sweep, which unblocked it). Line carries "ACCESS_CONF" +
+#    ".htaccess" (plus the five directive names).
 ok $agents =~ /ACCESS_CONF[^\n]*\.htaccess|\.htaccess[^\n]*ACCESS_CONF/,
-   'AGENTS.md: ACCESS_CONF .htaccess exception line present (pending human: hook forbids agent writing AGENTS.md while ristretto is armed — user must land the line)';
+   'AGENTS.md: ACCESS_CONF .htaccess exception line present';
+for my $d (qw(TOTPAuthTokenDir TOTPAuthStateDir TOTPAuthUserFilenameMode
+              TOTPAuthDisallowReuse TOTPAuthRateLimitDefault))
+{
+    ok $agents =~ /\b\Q$d\E\b/,
+       "AGENTS.md: context-mask line names $d";
+}
+
+# 8: the Debian example tree carries the same cookie hardening. Every
+#    SessionCookieName line in the shipped example (conf/example.conf,
+#    examples README.md code block, deploy-totp-debian.sh heredoc) must
+#    carry HttpOnly; Secure may be dropped (plain-HTTP vhost) but the
+#    plain-HTTP reason must be stated in the same file.
+my %debian_example = (
+    'conf/example.conf'       => "$repo/docs/examples/debian/conf/example.conf",
+    'examples README.md'      => "$repo/docs/examples/debian/README.md",
+    'deploy-totp-debian.sh'   => "$repo/test/packaging/deploy-totp-debian.sh",
+);
+for my $name (sort keys %debian_example) {
+    my $txt = slurp($debian_example{$name});
+    my @lines = $txt =~ /^[^\n#]*SessionCookieName\s+\S+[^\n]*/mg;
+    ok @lines > 0, "$name: has SessionCookieName example lines";
+    for my $l (@lines) {
+        like $l, qr/HttpOnly/, "$name cookie example carries HttpOnly: $l";
+    }
+    ok $txt =~ /plain[^\n]*HTTP|HTTP[^\n]*plain/i,
+       "$name: plain-HTTP reason for omitting Secure stated";
+}
 
 done_testing();

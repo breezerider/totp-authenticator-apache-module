@@ -157,7 +157,11 @@ TOTPAuthSessionCache shmcb
 
         Session On
         SessionCryptoPassphrase "${SESSION_PASSPHRASE}"
-        SessionCookieName totp path=/
+        # Cookie hardening (README "Session cookie attributes"): HttpOnly is
+        # mandatory; Secure is dropped because the script's vhost serves
+        # plain HTTP (:80) — a browser will not send a Secure cookie over
+        # http://. Add Secure on any TLS deployment.
+        SessionCookieName totp path=/ HttpOnly
     </Location>
 </VirtualHost>
 EOF

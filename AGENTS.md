@@ -82,8 +82,9 @@ perl test/integration/TEST
 prior runs don't poison this one. Don't persist state across runs.
 
 `test/integration/*.t` use plain **Test::More** (not Apache::Test response modules).
-Files starting `r0` are red-TODO style (`Test::More TODO { ... }`,
-exit 0 even when red); `t0*` are green-or-red.
+Files starting `r0` are repro style: `r03`/`r06`/`r07` are red-TODO
+(`Test::More TODO { ... }`, exit 0 even when red); `r09` is a plain
+green proof (landed with its fix); `t0*` are green-or-red.
 
 `test/integration/00-cross-check.t` proves the Perl TOTP generator (`test/integration/lib/TOTP.pm`)
 agrees with the C core on RFC 6238 KAT vectors. Standalone:
@@ -169,7 +170,8 @@ Fixture users live in `test/integration/conf/<username>` (per-user token files).
 shared secret is RFC 6238 reference key
 `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` (base32 of ASCII
 `"12345678901234567890"`), matched in `test/integration/lib/TOTP.pm`. The per-user
-files keyed by this secret: `testuser`, `user_reuse`, `user_noreuse`.
+files keyed by this secret: `testuser`, `t10userreuse`, `r03usernoreuse`
+(most other `conf/` fixtures use it too).
 
 `test/integration/scripts/generate_totp.pl` prints the LIVE TOTP for a DIFFERENT
 hardcoded secret (`TVANQ4XMI2TH4ISBFJXZMD67BU`) — test-only, the Docker
@@ -203,7 +205,7 @@ a matching token file in `test/integration/conf/` (or `conf-b32/` with the
 - `mod_authn_totp.c` — Apache-facing: hooks, config, directives,
   filters, authn providers, state-file wrappers, session (socache).
 - `totp_core.c` — pure APR: TOTP/HMAC generation, token hashing,
-  callback policy (`cb_check_code` / `cb_verify_code` / `cb_rate_limit`
+  callback policy (`cb_check_code` / `cb_rate_limit`
   / `cb_scratch_consumed`), file helper read-modify-rename, form
   helpers, sid generation, AND-walk, install gate predicate, the
   load-time stateDir sweep, and TWO parse-time registries on `pconf`:
@@ -241,8 +243,15 @@ it without an Apache build.
 `disallow_reuse` and `rate_limit`; do not bypass it when adding new
 per-user config knobs.
 
-Directives follow `TOTPAuth*` prefix and `OR_AUTHCFG`. Time values in
-seconds. `set_totp_auth_form_size` is the template for a rich directive
+Directives follow the `TOTPAuth*` prefix. Time values in
+seconds. Context masks: the five storage-topology / security-posture
+directives (`TOTPAuthTokenDir`, `TOTPAuthStateDir`,
+`TOTPAuthDisallowReuse`, `TOTPAuthRateLimitDefault`,
+`TOTPAuthUserFilenameMode`) are ACCESS_CONF — never `.htaccess`, legal
+only in conf-only `<Directory>`/`<Location>` blocks (r09 proves the
+downgrade); the remaining directives are `OR_AUTHCFG`;
+`TOTPAuthSessionCache` is RSRC_CONF (server level).
+`set_totp_auth_form_size` is the template for a rich directive
 handler (digit + non-zero validation, configtest-visible error string).
 
 Provisioning script (`cmake/provision-totp-user.pl.in`, generated): never
