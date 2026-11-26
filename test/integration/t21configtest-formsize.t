@@ -111,11 +111,12 @@ subtest 'UFM2: TOTPAuthUserFilenameMode RAW/Base32 accepted' => sub {
     is($rc, 0, "configtest accepts Base32 case-insensitively (rc=$rc: $out)");
 };
 
-# E1 — malformed user-config files must not crash the Apache child. Each of the
-# four NULL-guard fixtures parses to a config that never matches a real code, so
-# the module returns a bounded 401 (AUTH_DENIED), not a 5xx / connection reset
-# (child crash). Anonymous against /protected/ mints no credentials, so use a
-# wrong code — same end (401), exercising the parser on the authentication path.
+# E1 — malformed user-config files must not crash the Apache child. Under the
+# strict parser (run6-parser-strict) each of the four fixtures fails to parse
+# entirely (NULL config) — the provider denies before any code comparison, so
+# the module returns a bounded 401/400, not a 5xx / connection reset (child
+# crash). The wrong code below only picks the request's auth path; the denial
+# is the parser's.
 subtest 'E1: malformed config files -> 401 not 5xx' => sub {
     binmode STDOUT, ':utf8';
     my @users = (
