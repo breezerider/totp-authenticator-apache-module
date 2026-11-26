@@ -1428,15 +1428,15 @@ authn_totp_check_authn(request_rec *r)
                  * resumes are unchanged. Fail-closed on a mismatch. */
                 /* run6-resume-mint: one session load shared by the a′ form
                  * check and the MFA re-check (a section can be both). */
-                if ((ap_auth_type(r)
-                     && 0 == ap_cstr_casecmp(ap_auth_type(r), "form"))
-                    || conf->second_factor_set) {
+                const char *auth_type = ap_auth_type(r);
+                bool is_form = (auth_type != NULL
+                                && 0 == ap_cstr_casecmp(auth_type, "form"));
+                if (is_form || conf->second_factor_set) {
                     ap_session_load_fn(r, &z);
                     if (!z)
                         return DECLINED;
                 }
-                if (ap_auth_type(r)
-                    && 0 == ap_cstr_casecmp(ap_auth_type(r), "form")) {
+                if (is_form) {
                     const char *authname = ap_auth_name(r);
                     const char *form_user = NULL;
 
