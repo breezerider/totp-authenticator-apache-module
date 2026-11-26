@@ -1,3 +1,22 @@
+libapache2-mod-authn-totp (1.2.1) unstable; urgency=medium
+
+  * Deb-harness fixes: the .install row for the generated
+    provision-totp-user was unsatisfiable (dh_auto_install already
+    places it via the single-binary destdir; dh_install hunted
+    debian/tmp and aborted) — removed; the package builds again
+    with dpkg-buildpackage.
+  * CMake: new TOTP_ENABLE_PACKAGING_TESTS option (default ON) gates
+    the readme.t + provision.t CTest registrations; debian/rules
+    passes it OFF beside TOTP_ENABLE_INTEGRATION_TESTS=OFF, so a
+    package build registers the unit suite only. The two tests moved
+    from test/packaging/t/ to test/packaging/.
+  * Harness image: apache2-utils added (htpasswd is a hard dep of the
+    deploy layer's provision call); verify/install steps glob the .deb
+    names version-agnostically; .dockerignore stops shipping the IT
+    harness error_log (4+ GB) in every build context.
+
+ -- Oleksandr Ostrenko <oleksandr@ostrenko.dev>  Thu, 26 Nov 2026 18:50:30 +0100
+
 libapache2-mod-authn-totp (1.2.0) unstable; urgency=medium
 
   * User-filename-mode: TOTPAuthUserFilenameMode raw|base32 (default

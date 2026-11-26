@@ -3,9 +3,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-# AC-auto-2 (version): project() declares VERSION 1.2.0
-grep -q 'project(mod_authn_totp VERSION 1.2.0 LANGUAGES C)' CMakeLists.txt \
-  || { echo "FAIL: no project VERSION 1.2.0"; exit 1; }
+# AC-auto-2 (version): project() declares VERSION 1.2.1
+grep -q 'project(mod_authn_totp VERSION 1.2.1 LANGUAGES C)' CMakeLists.txt \
+  || { echo "FAIL: no project VERSION 1.2.1"; exit 1; }
 
 # AC-auto-1 default ON: unit, integration and the two packaging harness tests
 # are all registered

@@ -151,7 +151,7 @@ Run it directly: `prove test/packaging/provision.t`.
 
 The `debian/` tree is gated by `test/packaging/check-deb-packaging.sh` (run from the
 repo root). It proves the CMake-side package criteria: `project()` declares
-`VERSION 1.2.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` and
+`VERSION 1.2.1`, the `TOTP_ENABLE_INTEGRATION_TESTS` and
 `TOTP_ENABLE_PACKAGING_TESTS` options default ON and gate the `integration`
 / `readme-doc-grep` / `provision-totp-user` CTest registrations, and a
 configure passing exactly what `debian/rules` passes
