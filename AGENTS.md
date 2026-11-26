@@ -22,7 +22,7 @@ username. The prefix is a parity contract between C
 `totp_user_filename` and Perl `encode_username` (generated script
 template) — change both together; goldens live in
 `test/unit/test_units.c` (suite `G12_user_filename_mode`) and
-`test/packaging/t/provision.t` §6.
+`test/packaging/provision.t` §6.
 
 ## Build
 
@@ -137,29 +137,33 @@ or when the run is sub-second (it isn't — httpd startup alone is ~5s).
 
 ### Driver script tests — provision-totp-user
 
-`test/packaging/t/provision.t` (plain Test::More, driven with `prove`) is the
+`test/packaging/provision.t` (plain Test::More, driven with `prove`; also
+registered as the CTest `provision-totp-user`, gated by
+`TOTP_ENABLE_PACKAGING_TESTS`) is the
 behavioural harness for the GENERATED provisioning script. Every assertion
 configures the project into a throwaway build dir (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`)
 and runs `build/provision-totp-user` against File::Temp dirs — no httpd, no
 root. Includes the run-5 F2 live-attack repros (planted tmp-symlink farm,
 dangling `.bak`, hostile users dirs) and statistical generators (χ² probes).
-Run it directly: `prove test/packaging/t/provision.t`.
+Run it directly: `prove test/packaging/provision.t`.
 
 ### Debian packaging — CMake gate proof
 
 The `debian/` tree is gated by `test/packaging/check-deb-packaging.sh` (run from the
 repo root). It proves the CMake-side package criteria: `project()` declares
-`VERSION 1.1.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` option defaults ON and
-gates the `integration` CTest registration, and a configure with the option
-OFF (`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF`, exactly what `debian/rules`
-passes) builds the DSO + unit suite and runs the registered (unit-only)
+`VERSION 1.2.0`, the `TOTP_ENABLE_INTEGRATION_TESTS` and
+`TOTP_ENABLE_PACKAGING_TESTS` options default ON and gate the `integration`
+/ `readme-doc-grep` / `provision-totp-user` CTest registrations, and a
+configure passing exactly what `debian/rules` passes
+(`-DTOTP_ENABLE_INTEGRATION_TESTS=OFF -DTOTP_ENABLE_PACKAGING_TESTS=OFF`)
+builds the DSO + unit suite and runs the registered (unit-only)
 tests with no live httpd required. The `.deb`-artifact proof lives in the
 Docker test harness (`test/packaging/`, see `docs/ristretto/manual-checks.md`
 §deb-packaging); the committed `debian/` files must stay valid for a plain
 host-side `dpkg-buildpackage -b -us -uc`.
 
 **Gotcha:** the gate does `rm -rf build` TWICE and leaves `build/` in the
-`TOTP_ENABLE_INTEGRATION_TESTS=OFF` state (integration ctest registration
+options-OFF state (integration/packaging ctest registrations
 gone, registration is option-dependent). After running it, reconfigure for
 IT work: `rm -rf build && cmake -S . -B build`. A full gate run also needs
 several minutes (reconfigures + builds + 180+ probe-driven tests).

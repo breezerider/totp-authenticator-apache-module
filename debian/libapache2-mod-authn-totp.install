@@ -1,2 +1,1 @@
 debian/authn_totp.load  etc/apache2/mods-available
-usr/libexec/provision-totp-user usr/libexec

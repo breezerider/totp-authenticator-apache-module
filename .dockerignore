@@ -9,10 +9,8 @@ debian/tmp/
 debian/*.substvars
 debian/*.debhelper.log
 docs/
-t/conf/httpd.conf
-t/conf/apache_test_config.pm
-t/htdocs/index.html
-t/logs/
+# IT harness runtime output
+test/integration/
 generate_totp.pl
 test_basic_auth.sh
 skills-lock.json

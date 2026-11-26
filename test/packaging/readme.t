@@ -23,7 +23,7 @@ use File::Spec;
 use Test::More;
 
 # __FILE__ is RELATIVE under the Apache::Test harness — abs it first.
-my $repo = dirname(dirname(dirname(dirname(File::Spec->rel2abs(__FILE__)))));
+my $repo = dirname(dirname(dirname(File::Spec->rel2abs(__FILE__))));
 # Dynamic count (per-cookie-line tests) — no numeric plan.
 
 sub slurp { my ($p) = @_; open my $fh, '<', $p or die "cannot open $p: $!"; local $/; my $s = <$fh>; close $fh; return $s; }

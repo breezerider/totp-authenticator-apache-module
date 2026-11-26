@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# test/packaging/t/provision.t — behaviour of the generated provision-totp-user.
+# test/packaging/provision.t — behaviour of the generated provision-totp-user.
 #
 # Standalone Test::More (no httpd, no Apache::Test, no root). Every assertion
 # configures the project into a throwaway build dir and drives the generated
@@ -15,7 +15,7 @@ use File::Spec;
 use Cwd qw(abs_path);
 
 my $HERE = dirname(abs_path(__FILE__));
-my $ROOT = abs_path("$HERE/../../..");          # test/packaging/t -> repo root
+my $ROOT = abs_path("$HERE/../..");              # test/packaging -> repo root
 
 sub slurp {
     my ($path) = @_;
@@ -395,8 +395,10 @@ SKIP: {
 # 15. packaging manifest
 # =========================================================================
 my $install = slurp("$ROOT/debian/libapache2-mod-authn-totp.install") // '';
-like $install, qr{^usr/libexec/provision-totp-user\s+usr/libexec$}m,
-    '.install manifest ships the generated script';
+unlike $install, qr{usr/libexec/provision-totp-user},
+    '.install manifest must NOT list the generated script — dh_auto_install '
+    . 'places it via the single-binary destdir, and a row makes dh_install '
+    . 'hunt debian/tmp and abort the package build';
 like slurp("$ROOT/debian/rules") // '', qr/-DTOTP_DISTRO_FAMILY=debian/,
     'debian/rules pins the Debian family';
 like slurp("$ROOT/debian/control") // '', qr/^Recommends: apache2-utils$/m,

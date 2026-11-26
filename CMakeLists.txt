@@ -85,17 +85,25 @@ add_custom_target(install-module
 
 # CTest: unit runs run_units; integration runs test/integration/TEST (deploy/env-gated).
 include(CTest)
-# Default ON (dev workflow runs BOTH suites); the Debian build passes
-# -DTOTP_ENABLE_INTEGRATION_TESTS=OFF so integration (live-httpd) is never
-# registered in the chroot where a live httpd cannot run. unit stays registered
-# and dh_auto_test still FAILS the build on unit failure.
+# Default ON (dev workflow runs ALL suites). The Debian build (debian/rules)
+# passes both OFF: a package build has no live httpd, and the harness image
+# COPY-excludes test/packaging/ itself, so its two plain-Perl harness tests
+# cannot run there. unit stays registered and dh_auto_test still FAILS the
+# package build on unit failure.
 option(TOTP_ENABLE_INTEGRATION_TESTS "Build the live-httpd integration suite" ON)
+option(TOTP_ENABLE_PACKAGING_TESTS "Register the packaging doc/script harness tests (plain Perl)" ON)
 if(BUILD_TESTING)
   add_test(NAME unit COMMAND run_units)
-  # run6-config-docs: docs-contract grep (README/AGENTS.md hardening) — plain
-  # Perl, no build, no httpd; cheap enough to run in every test config.
-  add_test(NAME readme-doc-grep
-      COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/packaging/t/readme.t)
+  if(TOTP_ENABLE_PACKAGING_TESTS)
+    # run6-config-docs: docs-contract grep (README/AGENTS.md hardening) and
+    # user-provision-script U5: behaviour of the generated
+    # provision-totp-user. Both plain Perl — no build products, no httpd;
+    # provision.t configures throwaway build dirs itself.
+    add_test(NAME readme-doc-grep
+        COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/packaging/readme.t)
+    add_test(NAME provision-totp-user
+        COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/packaging/provision.t)
+  endif()
   if(TOTP_ENABLE_INTEGRATION_TESTS)
     add_test(NAME integration
         COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/integration/TEST
