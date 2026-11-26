@@ -391,16 +391,14 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                 log(log_ctx, TOTP_LOG_ERR, 0,
                     "read_user_config: malformed option line (expected \" KEYWORD VALUE shape) at line %d of \"%s\", denying auth until fixed",
                     line_no, config_filename);
-                apr_file_close(config_file);
-                return NULL;
+                goto fail;
             }
             token = apr_strtok(&line[2], psep, &last);
             if (token == NULL) {
                 log(log_ctx, TOTP_LOG_ERR, 0,
                     "read_user_config: empty option line (no keyword after quote-space) at line %d of \"%s\", denying auth until fixed",
                     line_no, config_filename);
-                apr_file_close(config_file);
-                return NULL;
+                goto fail;
             }
             if (0 == apr_strnatcmp(token, "DISALLOW_REUSE")) {
                 user_config->disallow_reuse = true;
@@ -411,16 +409,14 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: missing value for WINDOW_SIZE at line %d of \"%s\", denying auth until fixed",
                         line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
 
                 if (!is_digit_str(token)) {
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: window size value \"%s\" contains invalid characters at line %d of \"%s\", denying auth until fixed",
                         token, line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
                 user_config->window_size =
                     max(0, min(apr_atoi64(token), 32));
@@ -431,16 +427,14 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: missing count for RATE_LIMIT at line %d of \"%s\", denying auth until fixed",
                         line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
 
                 if (!is_digit_str(token)) {
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: rate limit count value \"%s\" contains invalid characters at line %d of \"%s\", denying auth until fixed",
                         token, line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
                 user_config->rate_limit_count =
                     max(0, apr_atoi64(token));
@@ -450,16 +444,14 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: missing seconds for RATE_LIMIT at line %d of \"%s\", denying auth until fixed",
                         line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
 
                 if (!is_digit_str(token)) {
                     log(log_ctx, TOTP_LOG_ERR, 0,
                         "read_user_config: rate limit seconds value \"%s\" contains invalid characters at line %d of \"%s\", denying auth until fixed",
                         token, line_no, config_filename);
-                    apr_file_close(config_file);
-                    return NULL;
+                    goto fail;
                 }
                 user_config->rate_limit_seconds =
                     max(0, apr_atoi64(token));
@@ -467,8 +459,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                 log(log_ctx, TOTP_LOG_ERR, 0,
                     "read_user_config: unrecognized option keyword \"%s\" at line %d of \"%s\", denying auth until fixed",
                     token, line_no, config_filename);
-                apr_file_close(config_file);
-                return NULL;
+                goto fail;
             }
         }
         else if (!user_config->shared_key) {
@@ -480,8 +471,7 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
                 log(log_ctx, TOTP_LOG_ERR, 0,
                     "read_user_config: could not find a valid BASE32 encoded secret at line %d",
                     line_no);
-                apr_file_close(config_file);
-                return NULL;
+                goto fail;
             }
         }
         else {
@@ -513,6 +503,10 @@ read_user_config_pure(apr_pool_t *pool, totp_log_fn log, void *log_ctx,
     }
 
     return user_config;
+
+fail:
+    apr_file_close(config_file);
+    return NULL;
 }
 
 /* D3 (F3+F7): server-wins-when-set enforcement seam. Called once after the
